@@ -1,0 +1,89 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <title>HTCommander - Voice</title>
+    <style>
+        #voiceHistory {
+            height: 400px;
+            overflow-y: auto;
+            border: 1px solid #ccc;
+            padding: 10px;
+            font-family: monospace;
+        }
+        .voice-entry {
+            margin: 10px 0;
+            padding: 5px;
+        }
+        .voice-outgoing {
+            color: #6495ED;
+            text-align: right;
+        }
+        .voice-incoming {
+            color: #DCDCDC;
+        }
+        .voice-time {
+            color: #696969;
+            font-size: 0.9em;
+        }
+    </style>
+</head>
+<body>
+    <h1>Voice Interface</h1>
+    <div id="voiceHistory"></div>
+    <div>
+        <input type="text" id="voiceInput" placeholder="Text to speak..." style="width: 300px;">
+        <button onclick="sendVoice()">Speak</button>
+        <button onclick="toggleVoice()">Enable/Disable Voice-to-Text</button>
+    </div>
+
+    <script>
+        let ws = new WebSocket('ws://' + window.location.host + '/websocket.aspx');
+        
+        ws.onopen = function() {
+            console.log('WebSocket connected');
+            ws.send('voice-history'); // Request history on connect
+        };
+        
+        ws.onmessage = function(event) {
+            try {
+                const data = JSON.parse(event.data);
+                if (data.type === 'voice') {
+                    addVoiceEntry(data);
+                }
+            } catch (e) {
+                // Handle non-JSON messages
+            }
+        };
+        
+        function addVoiceEntry(data) {
+            const historyDiv = document.getElementById('voiceHistory');
+            const entry = document.createElement('div');
+            entry.className = 'voice-entry ' + (data.outgoing ? 'voice-outgoing' : 'voice-incoming');
+            
+            const timeSpan = document.createElement('div');
+            timeSpan.className = 'voice-time';
+            timeSpan.textContent = new Date(data.time).toLocaleString() + ' - ' + data.channel;
+            
+            const textSpan = document.createElement('div');
+            textSpan.textContent = data.text;
+            
+            entry.appendChild(timeSpan);
+            entry.appendChild(textSpan);
+            historyDiv.appendChild(entry);
+            historyDiv.scrollTop = historyDiv.scrollHeight;
+        }
+        
+        function sendVoice() {
+            const input = document.getElementById('voiceInput');
+            if (input.value.trim()) {
+                ws.send('voice:' + input.value);
+                input.value = '';
+            }
+        }
+        
+        function toggleVoice() {
+            ws.send('voice-enable');
+        }
+    </script>
+</body>
+</html>

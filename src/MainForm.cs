@@ -34,6 +34,7 @@ using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows.Forms;
+using Newtonsoft.Json;
 using static HTCommander.AX25Packet;
 using static HTCommander.Radio;
 
@@ -193,6 +194,36 @@ namespace HTCommander
             if (nextAprsMessageId > 999) { nextAprsMessageId = 1; }
             registry.WriteInt("NextAprsMessageId", nextAprsMessageId);
             return msgId;
+        }
+
+        /// <summary>
+        /// Web interface: Send voice command
+        /// </summary>
+        public void WebSendVoiceCommand(string text)
+        {
+            if (this.InvokeRequired)
+            {
+                this.BeginInvoke(new Action<string>(WebSendVoiceCommand), text);
+                return;
+            }
+
+            if (string.IsNullOrWhiteSpace(text)) return;
+            speakTextBox.Text = text;
+            speakButton_Click(null, null);
+        }
+
+        /// <summary>
+        /// Web interface: Toggle voice-to-text
+        /// </summary>
+        public void WebToggleVoiceToText()
+        {
+            if (this.InvokeRequired)
+            {
+                this.BeginInvoke(new Action(WebToggleVoiceToText));
+                return;
+            }
+
+            voiceEnableButton_Click(null, null);
         }
 
         public void SetRadioImage(int radio)
@@ -475,7 +506,10 @@ namespace HTCommander
 
             // Open the packet write file
             try { AprsFile = File.Open(Path.Combine(appDataPath, "packets.ptcap"), FileMode.Append, FileAccess.Write); } catch (Exception) { }
-            aprsChatControl.UpdateMessages(true);
+            if (aprsChatControl != null)
+            {
+                aprsChatControl.UpdateMessages(true);
+            }
 
             debugTextBox.Clear();
             CheckBluetooth();
@@ -666,6 +700,21 @@ namespace HTCommander
                 // Resume painting
                 //Utils.SendMessage(voiceHistoryTextBox.Handle, Utils.WM_SETREDRAW, new IntPtr(1), IntPtr.Zero);
                 //voiceHistoryTextBox.Invalidate(); // Force repaint
+
+                if (webserver != null && text != null)
+                {
+                    var voiceData = new
+                    {
+                        type = "voice",
+                        text = text.Trim(),
+                        channel = channel,
+                        time = time.ToString("o"), // ISO 8601 format
+                        completed = completed,
+                        outgoing = false
+                    };
+                    string json = JsonConvert.SerializeObject(voiceData);
+                    webserver.BroadcastString(json);
+                }
 
                 // If completed, append the text to the voice history file
                 if (completed)
@@ -2614,15 +2663,20 @@ namespace HTCommander
             aprsContextMenuStrip.Show(aprsMenuPictureBox, e.Location);
         }
 
-        private void showAllMessagesToolStripMenuItem_CheckStateChanged(object sender, EventArgs e)
+private void showAllMessagesToolStripMenuItem_CheckStateChanged(object sender, EventArgs e)
+{
+    registry.WriteInt("aprsViewAll", showAllMessagesToolStripMenuItem.Checked ? 1 : 0);
+    
+    // Add null check before accessing aprsChatControl
+    if (aprsChatControl != null && aprsChatControl.Messages != null)
+    {
+        foreach (ChatMessage n in aprsChatControl.Messages)
         {
-            registry.WriteInt("aprsViewAll", showAllMessagesToolStripMenuItem.Checked ? 1 : 0);
-            foreach (ChatMessage n in aprsChatControl.Messages)
-            {
-                n.Visible = showAllMessagesToolStripMenuItem.Checked || (n.MessageType == PacketDataType.Message);
-            }
-            aprsChatControl.UpdateMessages(true);
+            n.Visible = showAllMessagesToolStripMenuItem.Checked || (n.MessageType == PacketDataType.Message);
         }
+        aprsChatControl.UpdateMessages(true);
+    }
+}
 
         private void aprsChatControl_MouseClick(object sender, MouseEventArgs e)
         {
@@ -4984,6 +5038,23 @@ namespace HTCommander
                     voiceConfirmedChannelName = radio.currentChannelName;
                     RtfBuilder.AddFormattedEntry(voiceHistoryTextBox, DateTime.Now, radio.currentChannelName, speakTextBox.Text, true, true);
                     voiceHistoryCompleted = voiceHistoryTextBox.Rtf;
+
+                    // NEW: Broadcast to web clients
+                    if (webserver != null)
+                    {
+                        var voiceData = new
+                        {
+                            type = "voice",
+                            text = speakTextBox.Text,
+                            channel = radio.currentChannelName,
+                            time = DateTime.Now.ToString("o"),
+                            completed = true,
+                            outgoing = true
+                        };
+                        string json = JsonConvert.SerializeObject(voiceData);
+                        webserver.BroadcastString(json);
+                    }
+
                     if (speakButton.Text == "&Speak") { voiceEngine.Speak(speakTextBox.Text, voice); }
                     if (speakButton.Text == "&Morse") { voiceEngine.Morse(speakTextBox.Text); }
                     logSentVoice(DateTime.Now, radio.currentChannelName, speakTextBox.Text);

@@ -180,6 +180,77 @@
             height: calc(100vh - 104px); /* Fill the remaining height */
             width: 100%;
         }
+        
+        /* NEW: VOICE TAB STYLES */
+        #tab_voice_content .card-body {
+            display: flex;
+            flex-direction: column;
+            padding: 10px;
+        }
+
+        #voiceHistory {
+            flex-grow: 1;
+            overflow-y: auto;
+            border: 1px solid #444; /* Darker border */
+            border-radius: 5px;
+            padding: 10px;
+            margin-bottom: 10px;
+            background-color: #1e2124; /* Even darker background for history */
+            font-family: monospace;
+            height: calc(100vh - 104px - 100px); /* Height calculation for history box */
+            color: #f0f0f0;
+        }
+        
+        .voice-entry {
+            margin: 10px 0;
+            padding: 5px;
+            border-radius: 5px;
+        }
+        .voice-outgoing {
+            color: #A9D1F7; /* Lighter blue */
+            text-align: right;
+            background-color: #384250;
+            margin-left: 20%;
+        }
+        .voice-incoming {
+            color: #DCDCDC;
+            background-color: #2c313a;
+            margin-right: 20%;
+        }
+        .voice-time {
+            color: #999; /* Greyer time */
+            font-size: 0.8em;
+            margin-bottom: 3px;
+            text-align: left; /* Keep time on the left/right based on parent text-align */
+        }
+        .voice-outgoing .voice-time {
+            text-align: right;
+        }
+        .voice-incoming .voice-time {
+            text-align: left;
+        }
+        #voiceStatus {
+            margin-top: 5px;
+            margin-bottom: 5px;
+            font-size: 0.9em;
+            color: #f39c12; /* Orange for status */
+            padding: 5px 0;
+        }
+        #voiceInput {
+            padding: 8px;
+            border: 1px solid #444;
+            border-radius: 4px;
+            background-color: #3c4149;
+            color: #f0f0f0;
+            width: 100%;
+            margin-right: 5px;
+        }
+        #voice-controls {
+            display: flex;
+            align-items: center;
+            padding-bottom: 5px;
+        }
+        /* END NEW: VOICE TAB STYLES */
 
         #status {
             min-height: 100px; /* Give the status div some height */
@@ -423,7 +494,19 @@
                             </div>
                             <div id="terminal"></div>
                         </div>
-
+                        
+                        <div class="tab-pane" id="tab_voice_content" role="tabpanel" aria-labelledby="tab_voice-icon">
+                            <div class="card-header bg-primary text-white">
+                                <h1 class="h3 mb-0">Voice Interface</h1>
+                            </div>
+                            <div id="voiceHistory"></div>
+                            <div id="voiceStatus">Voice-to-Text: **Disabled**</div>
+                            <div id="voice-controls" class="input-group">
+                                <input type="text" id="voiceInput" placeholder="Text to speak or last recognized speech...">
+                                <button class="btn btn-primary" onclick="sendVoice()">Speak (TTS)</button>
+                                <button class="btn btn-info text-white" id="toggleVoiceButton" onclick="toggleVoice()">Enable Voice (STT)</button>
+                            </div>
+                        </div>
                         <div class="tab-pane" id="tab3_content" role="tabpanel" aria-labelledby="tab3-icon">
                             <div class="card-header bg-primary text-white">
                                 <h1 class="h3 mb-0">Packets</h1>
@@ -462,6 +545,9 @@
                 </button>
                 <button class="nav-link" id="tab2-icon" data-bs-toggle="pill" data-bs-target="#tab2_content" type="button" role="tab" aria-controls="tab2_content" aria-selected="false">
                     <i class="fas fa-terminal"></i> <span>Terminal</span>
+                </button>
+                <button class="nav-link" id="tab_voice-icon" data-bs-toggle="pill" data-bs-target="#tab_voice_content" type="button" role="tab" aria-controls="tab_voice_content" aria-selected="false">
+                    <i class="fas fa-microphone-alt"></i> <span>Voice</span>
                 </button>
                 <button class="nav-link" id="tab3-icon" data-bs-toggle="pill" data-bs-target="#tab3_content" type="button" role="tab" aria-controls="tab3_content" aria-selected="false">
                     <i class="fas fa-list"></i> <span>Packets</span>
@@ -562,7 +648,7 @@
         const modalSendCommandButton = document.getElementById('modalSendCommandButton');
         const menuSendCommand = document.getElementById('menuSendCommand'); // Reference to the new menu item
 
-        // NEW: Get APRS input elements
+        // Get APRS input elements
         const aprsMessageInput = document.getElementById('aprsMessageInput');
         const sendAprsButton = document.getElementById('sendAprsButton');
 
@@ -570,13 +656,229 @@
         let mymap = null;
         const mapTabButton = document.getElementById('tab_map-icon');
 
-        // NEW: Packet Tab Elements
+        // Packet Tab Elements
         const packetListContainer = document.querySelector('.packet-list-container');
         const packetDetailsContainer = document.querySelector('.packet-details-container');
         const resizer = document.querySelector('.resizer');
         const packetList = document.getElementById('packetList');
         const packetDetails = document.getElementById('packetDetails');
         let packets = []; // Array to store packet objects
+
+        // =======================================================================
+        // NEW: VOICE INTERFACE ELEMENTS AND LOGIC
+        // =======================================================================
+        
+        // 1. UNIFIED WEBSOCKET CONNECTION
+        // This single connection handles ALL application data (Voice, APRS, Status, Terminal).
+        let commanderWs = new WebSocket('ws://' + window.location.host + '/websocket.aspx');
+
+        const voiceHistoryDiv = document.getElementById('voiceHistory');
+        const voiceInputEl = document.getElementById('voiceInput');
+        const toggleButton = document.getElementById('toggleVoiceButton');
+        const voiceStatusDiv = document.getElementById('voiceStatus');
+
+        let recognition;
+        let isVoiceEnabled = false;
+
+        // --- WebSocket Setup for ALL Data ---
+        commanderWs.onopen = function() {
+            console.log('Commander WebSocket connected');
+            commanderWs.send('voice-history'); // Request history on connect
+            // This is where you would send other initial requests (e.g., 'aprs-history', 'current-status')
+        };
+
+        // Replace your current commanderWs.onmessage handler with this:
+		commanderWs.onmessage = function(event) {
+			// Handle binary data (ArrayBuffer or Blob)
+			if (event.data instanceof ArrayBuffer || event.data instanceof Blob) {
+				// Convert to hex string and process as radio command
+				if (event.data instanceof Blob) {
+					event.data.arrayBuffer().then(buffer => {
+						const hexString = arrayBufferToHexString(buffer);
+						log(`Radio command: ${hexString}`, 'data');
+						// TODO: Process radio binary commands if needed
+					});
+				} else {
+					const hexString = arrayBufferToHexString(event.data);
+					log(`Radio command: ${hexString}`, 'data');
+					// TODO: Process radio binary commands if needed
+				}
+				return;
+			}
+
+			const message = event.data;
+			
+			// Ensure message is a string
+			if (typeof message !== 'string') {
+				console.error('Unexpected message type:', typeof message);
+				return;
+			}
+			
+			// Try to parse as JSON first (for voice and other structured data)
+			try {
+				const data = JSON.parse(message);
+				
+				// Handle JSON messages
+				if (data.type === 'voice') {
+					handleVoiceData(data);
+					return;
+				}
+				// Add other JSON message types here if needed
+				
+			} catch (e) {
+				// Not JSON, handle as plain text message
+			}
+			
+			// Handle plain text messages (existing functionality)
+			if (message.startsWith('log:')) {
+				log(message.substring(4), 'info');
+			} else if (message === 'connected') {
+				log('Radio connected', 'success');
+				menuConnect.classList.add('disabled');
+				menuDisconnect.classList.remove('disabled');
+				leftColumnConnectButton.style.display = 'none';
+				radioStatusDiv.textContent = 'Connected';
+			} else if (message === 'connecting') {
+				log('Radio connecting...', 'info');
+				radioStatusDiv.textContent = 'Connecting...';
+			} else if (message === 'disconnected') {
+				log('Radio disconnected', 'info');
+				menuConnect.classList.remove('disabled');
+				menuDisconnect.classList.add('disabled');
+				leftColumnConnectButton.style.display = 'block';
+				radioStatusDiv.textContent = 'Disconnected';
+				radioChannelsDiv.style.display = 'none';
+				radioChannelsDiv.innerHTML = '';
+			} else if (message === 'wasconnected') {
+				log('Radio was already connected', 'success');
+				menuConnect.classList.add('disabled');
+				menuDisconnect.classList.remove('disabled');
+				leftColumnConnectButton.style.display = 'none';
+				radioStatusDiv.textContent = 'Connected';
+			} else {
+				// Generic message logging
+				log(message, 'info');
+			}
+		};
+
+        // New wrapper to process incoming voice data
+        function handleVoiceData(data) {
+            addVoiceEntry(data);
+            if (!data.outgoing) {
+                speakText(data.text);
+            }
+        }
+        
+        // --- Voice History Management (remains the same) ---
+        function addVoiceEntry(data) {
+            // ... (function body remains the same, just uses voiceHistoryDiv) ...
+            const entry = document.createElement('div');
+            entry.className = 'voice-entry ' + (data.outgoing ? 'voice-outgoing' : 'voice-incoming');
+            
+            const textSpan = document.createElement('div');
+            textSpan.textContent = data.text;
+            
+            const timeSpan = document.createElement('div');
+            timeSpan.className = 'voice-time';
+            const date = data.time ? new Date(data.time) : new Date();
+            timeSpan.textContent = date.toLocaleString() + (data.channel ? ' - ' + data.channel : '');
+            
+            entry.appendChild(timeSpan);
+            entry.appendChild(textSpan);
+            voiceHistoryDiv.appendChild(entry);
+            voiceHistoryDiv.scrollTop = voiceHistoryDiv.scrollHeight;
+        }
+
+        // --- Sending Voice/Text to Server (Updated to use commanderWs) ---
+        function sendVoice(textToSend = null) {
+            const text = textToSend || voiceInputEl.value;
+
+            if (text.trim()) {
+                // Updated: Use commanderWs to send the voice command
+                commanderWs.send('voice:' + text);
+                
+                // ... (rest of local update logic remains the same) ...
+                addVoiceEntry({
+                    type: 'voice',
+                    text: text,
+                    outgoing: true,
+                    time: new Date().toISOString(),
+                    channel: 'Local' 
+                });
+                
+                if (!textToSend) {
+                    voiceInputEl.value = '';
+                }
+            }
+        }
+
+        // --- Text-to-Speech (TTS) Functionality (remains the same) ---
+        function speakText(text) {
+            if ('speechSynthesis' in window) {
+                const utterance = new SpeechSynthesisUtterance(text);
+                window.speechSynthesis.speak(utterance);
+            } else {
+                console.warn("Text-to-Speech not supported in this browser.");
+            }
+        }
+
+        // --- Speech Recognition (STT) Functionality (toggleVoice updated to use commanderWs) ---
+		if ('SpeechRecognition' in window || 'webkitSpeechRecognition' in window) {
+			const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+			recognition = new SpeechRecognition();
+			recognition.continuous = true;
+			recognition.interimResults = false;
+			recognition.lang = 'en-US';
+
+			recognition.onresult = function(event) {
+				const transcript = event.results[event.results.length - 1][0].transcript;
+				voiceInputEl.value = transcript;
+				voiceStatusDiv.innerHTML = `Voice-to-Text: **Enabled** (Last: "${transcript}")`;
+				sendVoice(transcript);
+			};
+
+			recognition.onerror = function(event) {
+				console.error('Speech recognition error:', event.error);
+				voiceStatusDiv.innerHTML = `Voice-to-Text: **Error** (${event.error})`;
+				isVoiceEnabled = false;
+				toggleButton.textContent = 'Enable Voice (STT)';
+				if (recognition) recognition.stop(); 
+				commanderWs.send('voice-disable');
+			};
+
+			recognition.onend = function() {
+				if (isVoiceEnabled) {
+					recognition.start();
+				}
+			};
+		} else {
+			console.warn("Speech Recognition not supported in this browser.");
+			toggleButton.disabled = true;
+			toggleButton.textContent = 'Voice Not Supported';
+			voiceStatusDiv.innerHTML = 'Voice-to-Text: **Not Supported**';
+		}
+
+        function toggleVoice() {
+            if (!recognition) return;
+
+            if (isVoiceEnabled) {
+                // Disable STT
+                isVoiceEnabled = false;
+                recognition.stop(); 
+                voiceStatusDiv.innerHTML = 'Voice-to-Text: **Disabled**';
+                toggleButton.textContent = 'Enable Voice (STT)';
+                commanderWs.send('voice-disable'); // Updated: Use commanderWs
+            } else {
+                // Enable STT
+                isVoiceEnabled = true;
+                recognition.start(); 
+                toggleButton.textContent = 'Disable Voice (STT)';
+                commanderWs.send('voice-enable'); // Updated: Use commanderWs
+            }
+        }
+        // =======================================================================
+        // END NEW: VOICE INTERFACE ELEMENTS AND LOGIC
+        // =======================================================================
 
         aprsData("KK7VZT-6", "This is sample text1", "inbound");
         aprsData("KK7VZT-7", "This is sample text2 This is sample text2 This is sample text2 This is sample text2 This is sample text2 This is sample text2 This is sample text2 This is sample text2 This is sample text2 This is sample text2 This is sample text2 This is sample text2x", "outbound");
@@ -681,7 +983,7 @@
                 // Update button states
                 menuConnect.classList.add('disabled');
                 leftColumnConnectButton.style.display = 'none'; // Hide when connecting/connected
-                menuSendCommand.classList.add('disabled'); // NEW: Disable send command option during connection setup
+                menuSendCommand.classList.add('disabled'); // Disable send command option during connection setup
                 sendAprsButton.disabled = true; // Disable APRS send button during connection setup
                 radioStatusDiv.textContent = 'Connecting...';
 
@@ -707,8 +1009,8 @@
                 log('Notifications started.', 'success');
 
                 menuDisconnect.classList.remove('disabled');
-                modalSendCommandButton.disabled = false; // NEW: Enable modal send command button
-                menuSendCommand.classList.remove('disabled'); // NEW: Enable send command option in menu
+                modalSendCommandButton.disabled = false; // Enable modal send command button
+                menuSendCommand.classList.remove('disabled'); // Enable send command option in menu
                 sendAprsButton.disabled = false; // Enable APRS send button on successful connection
                 radioChannelsDiv.style.display = 'flex';
                 log('Device connected and ready.', 'success');
@@ -724,8 +1026,8 @@
                 console.error('Connection failed:', error);
                 menuConnect.classList.remove('disabled');
                 menuDisconnect.classList.add('disabled');
-                modalSendCommandButton.disabled = true; // NEW: Disable modal send command button
-                menuSendCommand.classList.add('disabled'); // NEW: Disable send command option in menu
+                modalSendCommandButton.disabled = true; // Disable modal send command button
+                menuSendCommand.classList.add('disabled'); // Disable send command option in menu
                 sendAprsButton.disabled = true; // Disable APRS send button on connection error
                 leftColumnConnectButton.style.display = 'block'; // Show on disconnection/error
             }
@@ -783,8 +1085,8 @@
             log('Device disconnected.', 'info');
             menuConnect.classList.remove('disabled');
             menuDisconnect.classList.add('disabled');
-            modalSendCommandButton.disabled = true; // NEW: Disable modal send command button
-            menuSendCommand.classList.add('disabled'); // NEW: Disable send command option in menu
+            modalSendCommandButton.disabled = true; // Disable modal send command button
+            menuSendCommand.classList.add('disabled'); // Disable send command option in menu
             sendAprsButton.disabled = true; // Disable APRS send button on disconnect
             leftColumnConnectButton.style.display = 'block';
             rssiDiv.style['width'] = '0%';
@@ -880,7 +1182,7 @@
             log(`Select Channel: ${c}`);
         }
 
-        // NEW: Event listener for the modal's send command button
+        // Event listener for the modal's send command button
         modalSendCommandButton.addEventListener('click', async () => {
             if (!writeCharacteristic) {
                 log('Write characteristic not available.', 'error');
@@ -907,7 +1209,14 @@
             }
         });
 
-        // NEW: Event listener for the APRS send button
+        // Event listener for the APRS send button
+        aprsMessageInput.addEventListener('keypress', function(event) {
+            if (event.key === 'Enter') {
+                event.preventDefault(); // Prevent default Enter key behavior (like new line)
+                sendAprsButton.click(); // Trigger the button click
+            }
+        });
+        
         sendAprsButton.addEventListener('click', async () => {
             if (!writeCharacteristic) {
                 log('Write characteristic not available. Connect to send APRS messages.', 'error');
@@ -964,7 +1273,7 @@
         });
 
 
-        // NEW: Packet Tab JavaScript
+        // Packet Tab JavaScript
         function addPacket(time, summary, details) {
             const packetIndex = packets.length;
             packets.push({ time, summary, details });
@@ -1066,7 +1375,7 @@
 
         // Radio toggle logic for small screens
         const radioToggleButton = document.getElementById('radio-toggle-button');
-        const leftColumn = document.getElementById('leftColumn');
+        // leftColumn is already defined
 
         // Show Connect button when overlay is active and not connected
         function updateConnectButtonVisibilityInOverlay() {

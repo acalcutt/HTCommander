@@ -341,9 +341,32 @@ namespace HTCommander
                         {
                             parent.connectToolStripMenuItem_Click(this, null);
                         }
-                        if ((message == "disconnect") && (parent.radio.State == Radio.RadioState.Connected))
+                        else if ((message == "disconnect") && (parent.radio.State == Radio.RadioState.Connected))
                         {
                             parent.radio.Disconnect();
+                        }
+                        // NEW: Handle voice commands
+                        else if (message.StartsWith("voice:"))
+                        {
+                            string voiceText = message.Substring(6); // Remove "voice:" prefix
+                            parent.WebSendVoiceCommand(voiceText);
+                        }
+                        else if (message == "voice-enable")
+                        {
+                            parent.WebToggleVoiceToText();
+                        }
+                        else if (message == "voice-history")
+                        {
+                            // Send complete voice history to new client
+                            parent.BeginInvoke(new Action(() =>
+                            {
+                                // Send voice history as JSON array
+                                // You'll need to parse the voiceHistory.txt file or maintain a list
+                                webSocketSender.EnqueueSend(
+                                    Encoding.UTF8.GetBytes($"{{\"type\":\"voice-history\",\"data\":[]}}"),
+                                    WebSocketMessageType.Text
+                                );
+                            }));
                         }
                     }
                     else if (result.MessageType == WebSocketMessageType.Binary)
