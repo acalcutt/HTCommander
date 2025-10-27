@@ -235,7 +235,8 @@ namespace HTCommander
                     channelB = radio.Settings.channel_b,
                     dualWatch = radio.Settings.double_channel == 1,
                     scan = radio.Settings.scan,
-                    currentRegion = radio.HtStatus.curr_region
+                    currentRegion = radio.HtStatus.curr_region,
+                    currentChannelId = radio.HtStatus.curr_ch_id
                 };
             }
             else
