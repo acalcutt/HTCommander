@@ -465,14 +465,14 @@
         <div id="radioChannels" class="radioChannels" style="display: none">
         </div>
 
-        <div id="vfoDisplay" style="position: absolute; top: 140px; left: 56px; right: 50px; text-align: center; color: lightgray">
+        <div id="vfoDisplay" style="position: absolute; top: 140px; left: 56px; right: 50px; text-align: left; color: lightgray">
             <div id="vfoA" class="vfo-box" style="border-bottom: 1px solid #ccc; margin-bottom: 5px; padding-bottom: 5px;">
                 <div id="vfoALabel">--</div>
-                <div id="vfoAFreq">--.-- MHz</div>
+                <div id="vfoAFreq" style="font-size: 0.7em;">--.-- MHz</div>
             </div>
             <div id="vfoB" class="vfo-box">
                 <div id="vfoBLabel">--</div>
-                <div id="vfoBFreq">--.-- MHz</div>
+                <div id="vfoBFreq" style="font-size: 0.7em;">--.-- MHz</div>
             </div>
             <div id="radioMode" style="text-align: center; margin-top: 10px; font-size: 0.9em; color: #007bff;"></div>
         </div>
@@ -1129,7 +1129,7 @@
 				vfoAFreq.textContent = '--.-- MHz';
 				vfoBLabel.textContent = '--';
 				vfoBFreq.textContent = '--.-- MHz';
-				radioModeDiv.textContent = 'Mode: ---';
+				radioModeDiv.textContent = '---';
 				return;
 			}
 
@@ -1160,7 +1160,7 @@
 			}
 
 			// --- Update Radio Mode Indicator ---
-			let modeText = 'Mode: ';
+			let modeText = '';
 			if (scan) {
 				modeText += 'Scanning (A/B)';
 				vfoABox.classList.remove('vfo-active'); 
