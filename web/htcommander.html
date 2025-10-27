@@ -614,16 +614,6 @@
     <script src="radio.js"></script>
 
     <script>
-        const RADIO_SERVICE_UUID = "00001100-d102-11e1-9b23-00025b00a5a5";
-        const RADIO_WRITE_UUID = "00001101-d102-11e1-9b23-00025b00a5a5";
-        const RADIO_INDICATE_UUID = "00001102-d102-11e1-9b23-00025b00a5a5";
-
-        let bluetoothDevice = null;
-        let radioService = null;
-        let writeCharacteristic = null;
-        let indicateCharacteristic = null;
-        let gattServer = null;
-
         var radioDevInfo = null;
         var radioHtStatus = null;
         var radioChannels = null;
@@ -656,6 +646,9 @@
         let mymap = null;
         const mapTabButton = document.getElementById('tab_map-icon');
 
+        let myGpsMarker = null; // Marker for the radio's GPS position
+        let lastKnownLatLon = null; // To store position even if map isn't initialized
+
         // Packet Tab Elements
         const packetListContainer = document.querySelector('.packet-list-container');
         const packetDetailsContainer = document.querySelector('.packet-details-container');
@@ -670,7 +663,7 @@
         
         // 1. UNIFIED WEBSOCKET CONNECTION
         // This single connection handles ALL application data (Voice, APRS, Status, Terminal).
-        let commanderWs = new WebSocket('ws://' + window.location.host + '/websocket.aspx');
+        //let commanderWs = new WebSocket('ws://' + window.location.host + '/websocket.aspx');
 
         const voiceHistoryDiv = document.getElementById('voiceHistory');
         const voiceInputEl = document.getElementById('voiceInput');
@@ -679,87 +672,6 @@
 
         let recognition;
         let isVoiceEnabled = false;
-
-        // --- WebSocket Setup for ALL Data ---
-        commanderWs.onopen = function() {
-            console.log('Commander WebSocket connected');
-            commanderWs.send('voice-history'); // Request history on connect
-            // This is where you would send other initial requests (e.g., 'aprs-history', 'current-status')
-        };
-
-        // Replace your current commanderWs.onmessage handler with this:
-		commanderWs.onmessage = function(event) {
-			// Handle binary data (ArrayBuffer or Blob)
-			if (event.data instanceof ArrayBuffer || event.data instanceof Blob) {
-				// Convert to hex string and process as radio command
-				if (event.data instanceof Blob) {
-					event.data.arrayBuffer().then(buffer => {
-						const hexString = arrayBufferToHexString(buffer);
-						log(`Radio command: ${hexString}`, 'data');
-						// TODO: Process radio binary commands if needed
-					});
-				} else {
-					const hexString = arrayBufferToHexString(event.data);
-					log(`Radio command: ${hexString}`, 'data');
-					// TODO: Process radio binary commands if needed
-				}
-				return;
-			}
-
-			const message = event.data;
-			
-			// Ensure message is a string
-			if (typeof message !== 'string') {
-				console.error('Unexpected message type:', typeof message);
-				return;
-			}
-			
-			// Try to parse as JSON first (for voice and other structured data)
-			try {
-				const data = JSON.parse(message);
-				
-				// Handle JSON messages
-				if (data.type === 'voice') {
-					handleVoiceData(data);
-					return;
-				}
-				// Add other JSON message types here if needed
-				
-			} catch (e) {
-				// Not JSON, handle as plain text message
-			}
-			
-			// Handle plain text messages (existing functionality)
-			if (message.startsWith('log:')) {
-				log(message.substring(4), 'info');
-			} else if (message === 'connected') {
-				log('Radio connected', 'success');
-				menuConnect.classList.add('disabled');
-				menuDisconnect.classList.remove('disabled');
-				leftColumnConnectButton.style.display = 'none';
-				radioStatusDiv.textContent = 'Connected';
-			} else if (message === 'connecting') {
-				log('Radio connecting...', 'info');
-				radioStatusDiv.textContent = 'Connecting...';
-			} else if (message === 'disconnected') {
-				log('Radio disconnected', 'info');
-				menuConnect.classList.remove('disabled');
-				menuDisconnect.classList.add('disabled');
-				leftColumnConnectButton.style.display = 'block';
-				radioStatusDiv.textContent = 'Disconnected';
-				radioChannelsDiv.style.display = 'none';
-				radioChannelsDiv.innerHTML = '';
-			} else if (message === 'wasconnected') {
-				log('Radio was already connected', 'success');
-				menuConnect.classList.add('disabled');
-				menuDisconnect.classList.remove('disabled');
-				leftColumnConnectButton.style.display = 'none';
-				radioStatusDiv.textContent = 'Connected';
-			} else {
-				// Generic message logging
-				log(message, 'info');
-			}
-		};
 
         // New wrapper to process incoming voice data
         function handleVoiceData(data) {
@@ -962,202 +874,359 @@
             return Array.prototype.map.call(new Uint8Array(buffer), x => ('00' + x.toString(16)).slice(-2)).join('');
         }
 
-        // Centralized connect/disconnect logic to be called from both buttons and menu
-        async function initiateConnect() {
-            clearLogs();
-            if (!navigator.bluetooth) {
-                log('Web Bluetooth API is not available in this browser!', 'error');
-                return;
-            }
+		// WebSocket connection for communicating with MainForm.cs
+		let commanderWs = null;
+		var websocketMode = false; // Set to true by server when serving this page
 
-            try {
-                log('Requesting Bluetooth Device...');
-                bluetoothDevice = await navigator.bluetooth.requestDevice({
-                    filters: [{ name: 'UV-PRO' }],
-                    optionalServices: [RADIO_SERVICE_UUID]
-                });
+		function connectWebSocket() {
+			if (!websocketMode) {
+				log('WebSocket mode not enabled', 'error');
+				return;
+			}
+			
+			commanderWs = new WebSocket('ws://' + window.location.host + '/websocket.aspx');
+			
+			commanderWs.onopen = function() {
+				log('Connected to HTCommander', 'success');
+			};
+			
+			commanderWs.onmessage = function(event) {
+				console.log('Received message:', event.data);	
+				// Handle binary data (radio commands from MainForm)
+				if (event.data instanceof ArrayBuffer || event.data instanceof Blob) {
+					if (event.data instanceof Blob) {
+						event.data.arrayBuffer().then(buffer => {
+							const data = new Uint8Array(buffer);
+							handleRadioCommand(data);
+						});
+					} else {
+						const data = new Uint8Array(event.data);
+						handleRadioCommand(data);
+					}
+					return;
+				}
 
-                log(`Device selected: ${bluetoothDevice.name || bluetoothDevice.id}`, 'success');
-                bluetoothDevice.addEventListener('gattserverdisconnected', onDisconnected);
+				const message = event.data;
+				
+				// Ensure message is a string
+				if (typeof message !== 'string') {
+					console.error('Unexpected message type:', typeof message);
+					return;
+				}
+				
+				// Try to parse as JSON first
+				try {
+					const data = JSON.parse(message);
+					
+					// Handle different JSON message types
+					if (data.type === 'voice') {
+						handleVoiceData(data);
+						return;
+					} else if (data.type === 'radio-status') {
+						handleRadioStatus(data);
+						return;
+					} else if (data.type === 'channels') {
+						handleChannelsUpdate(data);
+						return;
+					} else if (data.type === 'gps-position') {
+						handleGpsPosition(data);
+						return;
+					}
+					
+				} catch (e) {
+					// Not JSON, handle as plain text message
+				}
+				
+				// Handle plain text messages
+				if (message.startsWith('log:')) {
+					log(message.substring(4), 'info');
+				} else if (message === 'connected') {
+					log('Radio connected', 'success');
+					menuConnect.classList.add('disabled');
+					menuDisconnect.classList.remove('disabled');
+					radioStatusDiv.textContent = 'Connected';
+				} else if (message === 'connecting') {
+					log('Radio connecting...', 'info');
+					radioStatusDiv.textContent = 'Connecting...';
+				} else if (message === 'disconnected') {
+					log('Radio disconnected', 'info');
+					menuConnect.classList.remove('disabled');
+					menuDisconnect.classList.add('disabled');
+					radioStatusDiv.textContent = 'Disconnected';
+					radioChannelsDiv.style.display = 'none';
+					radioChannelsDiv.innerHTML = '';
+					rssiDiv.style.width = '0%';
+				} else if (message === 'wasconnected') {
+					log('Radio already connected', 'success');
+					menuConnect.classList.add('disabled');
+					menuDisconnect.classList.remove('disabled');
+					radioStatusDiv.textContent = 'Connected';
+				} else {
+					log(message, 'info');
+				}
+			};
+			
+			commanderWs.onerror = function(error) {
+				log('Connection error', 'error');
+				console.error('WebSocket error:', error);
+			};
+			
+			commanderWs.onclose = function() {
+				log('Disconnected from HTCommander', 'info');
+				menuConnect.classList.remove('disabled');
+				menuDisconnect.classList.add('disabled');
+				radioStatusDiv.textContent = 'Disconnected';
+				
+				// Attempt to reconnect after 3 seconds
+				setTimeout(connectWebSocket, 3000);
+			};
+		}
 
-                // Update button states
-                menuConnect.classList.add('disabled');
-                leftColumnConnectButton.style.display = 'none'; // Hide when connecting/connected
-                menuSendCommand.classList.add('disabled'); // Disable send command option during connection setup
-                sendAprsButton.disabled = true; // Disable APRS send button during connection setup
-                radioStatusDiv.textContent = 'Connecting...';
+		// Handle radio binary commands from MainForm
+		function handleRadioCommand(data) {
+			const hexString = arrayBufferToHexString(data);
+			//log(`Radio data: ${hexString}`, 'data');
+			
+			// Parse the command (same format as your Bluetooth code)
+			if (data.length < 4) return;
+			
+			const group = (data[0] << 8) + data[1];
+			const cmd = ((data[2] & 0x7F) << 8) + data[3];
+			
+			switch (group) {
+				case RadioCommandGroup.BASIC:
+					switch (cmd) {
+						case RadioBasicCommand.GET_DEV_INFO:
+							radioDevInfo = new RadioDevInfo(data);
+							log(`Firmware: ${radioDevInfo.soft_ver_str}`, 'success');
+							log(`Channel count: ${radioDevInfo.channel_count}`, 'success');
+							radioChannels = Array(radioDevInfo.channel_count);
+							break;
+							
+						case RadioBasicCommand.READ_RF_CH:
+							var channel = new RadioChannelInfo(data);
+							radioChannels[channel.channel_id] = channel;
+							if (channel.channel_id == (radioDevInfo.channel_count - 1)) { 
+								updateChannels(); 
+							}
+							break;
+							
+						case RadioBasicCommand.EVENT_NOTIFICATION:
+							if (data.length > 4 && data[4] === RadioNotification.HT_STATUS_CHANGED) {
+								radioHtStatus = new RadioHtStatus(data);
+								rssiDiv.style.width = ((radioHtStatus.rssi * 100) / 15) + '%';
+							}
+							break;
+							
+						default:
+							log(`Group: ${group}, Cmd: ${cmd}`, 'data');
+							break;
+					}
+					break;
+					
+				case RadioCommandGroup.EXTENDED:
+					log(`Extended command - Group: ${group}, Cmd: ${cmd}`, 'data');
+					break;
+			}
+		}
 
-                log('Connecting to GATT Server...');
-                gattServer = await bluetoothDevice.gatt.connect();
-                log('Connected to GATT Server.', 'success');
+		function handleVoiceData(data) {
+			addVoiceEntry(data);
+			if (!data.outgoing) {
+				speakText(data.text);
+			}
+		}
 
-                log(`Getting Radio Service (UUID: ${RADIO_SERVICE_UUID})...`);
-                radioService = await gattServer.getPrimaryService(RADIO_SERVICE_UUID);
-                log('Radio Service obtained.', 'success');
+		function addVoiceEntry(data) {
+			const entry = document.createElement('div');
+			entry.className = 'voice-entry ' + (data.outgoing ? 'voice-outgoing' : 'voice-incoming');
+			
+			const timeSpan = document.createElement('div');
+			timeSpan.className = 'voice-time';
+			const date = data.time ? new Date(data.time) : new Date();
+			timeSpan.textContent = date.toLocaleString() + (data.channel ? ' - ' + data.channel : '');
+			
+			const textSpan = document.createElement('div');
+			textSpan.textContent = data.text;
+			
+			entry.appendChild(timeSpan);
+			entry.appendChild(textSpan);
+			voiceHistoryDiv.insertBefore(entry, voiceHistoryDiv.firstChild); // Add to top like chat
+			voiceHistoryDiv.scrollTop = 0; // Scroll to top to see newest message
+		}
 
-                log(`Getting Write Characteristic (UUID: ${RADIO_WRITE_UUID})...`);
-                writeCharacteristic = await radioService.getCharacteristic(RADIO_WRITE_UUID);
-                log('Write Characteristic obtained.', 'success');
+		// Handle radio status updates
+		function handleRadioStatus(data) {
+			if (data.connected) {
+				radioStatusDiv.textContent = '';
+				
+				// Update RSSI
+				if (data.rssi !== undefined) {
+					rssiDiv.style.width = ((data.rssi * 100) / 15) + '%';
+				}
+				
+				// Update battery if available
+				if (data.battery !== undefined) {
+					// You could display battery % somewhere if you add a UI element for it
+					console.log('Battery:', data.battery + '%');
+				}
+				
+				// Update channels display if we have channel info
+				if (radioChannels && data.channelA !== undefined) {
+					updateChannelsDisplay(data.channelA, data.channelB, data.dualWatch, data.scan);
+				}
+			} else {
+				radioStatusDiv.textContent = data.state || 'Disconnected';
+				rssiDiv.style.width = '0%';
+				radioChannelsDiv.style.display = 'none';
+				radioChannelsDiv.innerHTML = '';
+			}
+		}
 
-                log(`Getting Indicate Characteristic (UUID: ${RADIO_INDICATE_UUID})...`);
-                indicateCharacteristic = await radioService.getCharacteristic(RADIO_INDICATE_UUID);
-                log('Indicate Characteristic obtained.', 'success');
+		// Handle channels update
+		function handleChannelsUpdate(data) {
+			radioChannels = data.channels;
+			updateChannelsDisplay(data.channelA, data.channelB, false, false);
+		}
 
-                log('Starting notifications for Indicate Characteristic...');
-                await indicateCharacteristic.startNotifications();
-                indicateCharacteristic.addEventListener('characteristicvaluechanged', handleNotifications);
-                log('Notifications started.', 'success');
+		function handleGpsPosition(data) {
+			const lat = data.latitude;
+			const lon = data.longitude;
+			const locked = data.locked;
+			const speed = data.speed;
+			const altitude = data.altitude;
 
-                menuDisconnect.classList.remove('disabled');
-                modalSendCommandButton.disabled = false; // Enable modal send command button
-                menuSendCommand.classList.remove('disabled'); // Enable send command option in menu
-                sendAprsButton.disabled = false; // Enable APRS send button on successful connection
-                radioChannelsDiv.style.display = 'flex';
-                log('Device connected and ready.', 'success');
+			// 1. Store position for map initialization if the map is not ready yet
+			lastKnownLatLon = { lat, lon };
+			
+			// Log the event for debug purposes
+			log(`GPS Update: Lat=${lat.toFixed(6)}, Lon=${lon.toFixed(6)}, Alt=${altitude}m`, 'data');
+			
+			if (mymap === null) {
+				// If the map isn't initialized (i.e., user hasn't clicked the Map tab yet), stop here.
+				return;
+			}
 
-                // Send commands to subscribe to events & get initial state
-                SendCommand(RadioCommandGroup.BASIC, RadioBasicCommand.GET_DEV_INFO, 3);
+			// 2. Prepare Leaflet objects
+			const newLatLng = L.latLng(lat, lon);
+			const popupContent = `
+				<b>Radio Position</b><br>
+				Lat: ${lat.toFixed(6)}<br>
+				Lon: ${lon.toFixed(6)}<br>
+				Alt: ${altitude} m<br>
+				Speed: ${speed} m/s
+			`;
 
-            } catch (error) {
-                log(`Error: ${error.message}`, 'error');
-                if (error.name === "NotFoundError") {
-                    log("No device matching the specified service UUID was found. Ensure the device is powered on and advertising.", "error");
-                }
-                console.error('Connection failed:', error);
-                menuConnect.classList.remove('disabled');
-                menuDisconnect.classList.add('disabled');
-                modalSendCommandButton.disabled = true; // Disable modal send command button
-                menuSendCommand.classList.add('disabled'); // Disable send command option in menu
-                sendAprsButton.disabled = true; // Disable APRS send button on connection error
-                leftColumnConnectButton.style.display = 'block'; // Show on disconnection/error
-            }
-        }
+			// 3. Create or Update Marker
+			if (myGpsMarker === null) {
+				// Create the marker if it doesn't exist
+				myGpsMarker = L.marker(newLatLng).addTo(mymap);
+				myGpsMarker.bindPopup(popupContent).openPopup();
+				mymap.setView(newLatLng, 15); // Center and zoom in the first time
+			} else {
+				// Update marker position and popup content
+				myGpsMarker.setLatLng(newLatLng);
+				myGpsMarker.setPopupContent(popupContent);
+				
+				// Center the map on the new location if GPS is locked
+				if (locked) {
+					mymap.panTo(newLatLng); 
+				}
+			}
+		}
 
-        const bluetoothCommandQueue = new BluetoothCommandQueue();
+		function updateChannelsDisplay(channelA, channelB, dualWatch, scan) {
+			if (!radioChannels || radioChannels.length === 0) return;
+			
+			let html = '';
+			let channelCount = 0;
+			
+			for (let i = 0; i < radioChannels.length; i++) {
+				const channel = radioChannels[i];
+				let channelName = channel.name;
+				
+				if (!channelName || channelName === "") {
+					channelName = null;
+				}
+				
+				if (channelName !== null) {
+					const isActive = (i === channelA) || (dualWatch && i === channelB);
+					const activeClass = isActive ? ' style="background-color: #D3CC78;"' : '';
+					html += `<div id="channel${i}" onclick="selectChannel(${i})" class="channelBox"${activeClass}>${channelName}</div>`;
+					channelCount++;
+				}
+			}
+			
+			radioChannelsDiv.innerHTML = html;
+			radioChannelsDiv.style.display = channelCount > 0 ? 'flex' : 'none';
+			
+			// Update VFO display
+			updateVfoDisplay(channelA, channelB, dualWatch, scan);
+		}
 
-        function writeToCharacteristic(data) {
-            return bluetoothCommandQueue.enqueue(() => {
-                const buffer = new Uint8Array(data).buffer;
-                return writeCharacteristic.writeValueWithResponse(buffer);
-            });
-        }
+		// Send commands to MainForm via WebSocket
+		function sendCommand(command) {
+			if (commanderWs && commanderWs.readyState === WebSocket.OPEN) {
+				commanderWs.send(command);
+			} else {
+				log('Not connected to HTCommander', 'error');
+			}
+		}
 
-        function SendCommand(group, cmd, data)
-        {
-            writeToCharacteristic(new Uint8Array([0, group, 0, cmd, data]));
-        }
+		// Menu bar event listeners (now send commands to MainForm)
+		menuConnect.addEventListener('click', (event) => {
+			event.preventDefault();
+			if (!menuConnect.classList.contains('disabled')) {
+				sendCommand('connect');
+				log('Requesting radio connection...', 'info');
+			}
+		});
 
-        async function initiateDisconnect() {
-            if (!bluetoothDevice || !bluetoothDevice.gatt.connected) {
-                log('Device not connected.', 'info');
-                return;
-            }
-            try {
-                log('Disconnecting from device...');
-                await bluetoothDevice.gatt.disconnect();
-                // onDisconnected will be called automatically
-            } catch (error) {
-                log(`Error during disconnection: ${error.message}`, 'error');
-            }
-        }
+		menuDisconnect.addEventListener('click', (event) => {
+			event.preventDefault();
+			if (!menuDisconnect.classList.contains('disabled')) {
+				sendCommand('disconnect');
+				log('Requesting radio disconnection...', 'info');
+			}
+		});
 
-        leftColumnConnectButton.addEventListener('click', initiateConnect);
+		// Send APRS message via WebSocket
+		sendAprsButton.addEventListener('click', async () => {
+			const aprsMessage = aprsMessageInput.value.trim();
+			if (!aprsMessage) {
+				log('APRS message input is empty.', 'error');
+				return;
+			}
 
-        // Menu bar event listeners
-        menuConnect.addEventListener('click', (event) => {
-            if (menuConnect.classList.contains('disabled')) {
-                event.preventDefault();
-            } else {
-                initiateConnect();
-            }
-        });
+			sendCommand('aprs:' + aprsMessage);
+			aprsData("YOU", aprsMessage, "outbound");
+			log('APRS message sent', 'success');
+			aprsMessageInput.value = '';
+		});
 
-        menuDisconnect.addEventListener('click', (event) => {
-            if (menuDisconnect.classList.contains('disabled')) {
-                event.preventDefault();
-            } else {
-                initiateDisconnect();
-            }
-        });
+		// Handle Enter key in APRS input
+		aprsMessageInput.addEventListener('keypress', function(event) {
+			if (event.key === 'Enter') {
+				event.preventDefault();
+				sendAprsButton.click();
+			}
+		});
 
-        // Disconnect
-        function onDisconnected() {
-            log('Device disconnected.', 'info');
-            menuConnect.classList.remove('disabled');
-            menuDisconnect.classList.add('disabled');
-            modalSendCommandButton.disabled = true; // Disable modal send command button
-            menuSendCommand.classList.add('disabled'); // Disable send command option in menu
-            sendAprsButton.disabled = true; // Disable APRS send button on disconnect
-            leftColumnConnectButton.style.display = 'block';
-            rssiDiv.style['width'] = '0%';
-            radioStatusDiv.textContent = 'Disconnected';
-            radioChannelsDiv.style.display = 'none';
-            radioChannelsDiv.innerHTML = null;
+		// Start WebSocket connection
+		if (websocketMode) {
+			connectWebSocket();
+		} else {
+			log('WebSocket mode not enabled. Please access via the application.', 'error');
+		}
 
-            if (indicateCharacteristic) {
-                indicateCharacteristic.removeEventListener('characteristicvaluechanged', handleNotifications);
-            }
-
-            bluetoothDevice = null;
-            radioService = null;
-            writeCharacteristic = null;
-            indicateCharacteristic = null;
-            gattServer = null;
-
-            radioDevInfo = null;
-            radioHtStatus = null;
-            radioChannels = null;
-        }
-
-        function handleNotifications(event) {
-            const value = event.target.value; // This is a DataView
-            const receivedData = new Uint8Array(value.buffer)
-            const group = (receivedData[0] << 8) + receivedData[1];
-            const cmd = ((receivedData[2] & 0x7F) << 8) + receivedData[3];
-            switch (group) {
-                case RadioCommandGroup.BASIC:
-                    switch (cmd) {
-                        case RadioBasicCommand.GET_DEV_INFO:
-                            radioDevInfo = new RadioDevInfo(receivedData);
-                            log(`Firmware: ${radioDevInfo.soft_ver_str}`);
-                            log(`Channel count: ${radioDevInfo.channel_count}`);
-                            radioChannels = Array(radioDevInfo.channel_count);
-                            //SendCommand(RadioCommandGroup.BASIC, RadioBasicCommand.REGISTER_NOTIFICATION, 1);
-                            // Fetch all channels
-                            for (var i = 0; i < radioDevInfo.channel_count; i++) { SendCommand(RadioCommandGroup.BASIC, RadioBasicCommand.READ_RF_CH, i); }
-                            break;
-                        case RadioBasicCommand.READ_RF_CH:
-                            var channel = new RadioChannelInfo(receivedData);
-                            radioChannels[channel.channel_id] = channel;
-                            if (channel.channel_id == (radioDevInfo.channel_count - 1)) { updateChannels(); }
-                            break;
-                        case RadioBasicCommand.EVENT_NOTIFICATION:
-                            switch (receivedData[4]) {
-                                case RadioNotification.HT_STATUS_CHANGED:
-                                    radioHtStatus = new RadioHtStatus(receivedData);
-                                    rssiDiv.style['width'] = ((radioHtStatus.rssi * 100) / 15) + '%'; // Change RSSI bar
-                                    break;
-                                default:
-                                    log(`Unknown Event: ${receivedData[4]}`, 'data');
-                                    break;
-                            }
-                            break;
-                        default:
-                            log(`Group: ${group}, Cmd: ${cmd}`);
-                            log(`Notification received: ${arrayBufferToHexString(value.buffer)}`, 'data');
-                            break;
-                    }
-                    break;
-                case RadioCommandGroup.EXTENDED:
-                    log(`Group: ${group}, Cmd: ${cmd}`);
-                    log(`Notification received: ${arrayBufferToHexString(value.buffer)}`, 'data');
-                    break;
-            }
-
-            // TODO: Implement your protocol's message parsing here
-            // e.g., const radioMessage = radio_message_from_protocol_js(new Uint8Array(receivedData));
-            // log(`Parsed message: ${JSON.stringify(radioMessage)}`);
-        }
+		// Initial UI state
+		document.addEventListener('DOMContentLoaded', () => {
+			menuConnect.classList.remove('disabled');
+			menuDisconnect.classList.add('disabled');
+			menuSendCommand.classList.add('disabled');
+			modalSendCommandButton.disabled = true;
+			sendAprsButton.disabled = true;
+		});
 
         function updateChannels() {
             var html = '', channelCount = 0;
@@ -1184,10 +1253,8 @@
 
         // Event listener for the modal's send command button
         modalSendCommandButton.addEventListener('click', async () => {
-            if (!writeCharacteristic) {
-                log('Write characteristic not available.', 'error');
-                return;
-            }
+            // Bluetooth characteristic check removed
+
             const hexCommand = modalCommandInput.value.trim().replace(/\s/g, ''); // remove spaces
             if (!hexCommand) {
                 log('Command input is empty.', 'error');
@@ -1197,12 +1264,16 @@
             try {
                 const dataToSend = hexStringToUint8Array(hexCommand);
                 log(`Sending command (hex): ${hexCommand}`, 'info');
-                // log(`Sending command (bytes): ${dataToSend}`);
 
-                await writeCharacteristic.writeValueWithResponse(dataToSend); // Or writeValueWithoutResponse
-                log('Command sent successfully.', 'success');
-                sendCommandModal.hide(); // Hide the modal after sending
-                modalCommandInput.value = ''; // Clear the input after sending
+                // Check WebSocket status and send binary data
+                if (commanderWs && commanderWs.readyState === WebSocket.OPEN) {
+                    commanderWs.send(dataToSend);
+                    log('Command sent successfully.', 'success');
+                    sendCommandModal.hide(); // Hide the modal after sending
+                    modalCommandInput.value = ''; // Clear the input after sending
+                } else {
+                    log('Not connected to HTCommander to send binary data.', 'error');
+                }
             } catch (error) {
                 log(`Error sending command: ${error.message}`, 'error');
                 console.error('Send command error:', error);
@@ -1250,21 +1321,30 @@
         // Leaflet Map Initialization
         function initializeMap() {
             if (mymap !== null) {
-                // If map already exists, invalidate its size to re-render
-                mymap.invalidateSize();
-                return;
+              // If map already exists, invalidate its size to re-render
+              mymap.invalidateSize();
+              return;
             }
-            // Use Tualatin, Oregon coordinates as the default view
-            mymap = L.map('mapid').setView([45.385, -122.753], 13); // Latitude, Longitude, Zoom level
+            
+            // Use stored location if available, otherwise default to Tualatin
+            const initialLat = lastKnownLatLon ? lastKnownLatLon.lat : 45.385; 
+            const initialLon = lastKnownLatLon ? lastKnownLatLon.lon : -122.753;
+            const initialZoom = lastKnownLatLon ? 15 : 13;
 
+            mymap = L.map('mapid').setView([initialLat, initialLon], initialZoom);
+
+            // FIXED TILE LAYER URL: Using standard OpenStreetMap tiles
             L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
                 attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors'
             }).addTo(mymap);
 
-            // Example marker
-            L.marker([45.385, -122.753]).addTo(mymap)
-                .bindPopup('Tualatin, Oregon (Initial Location)')
-                .openPopup();
+            // If we have stored location data, ensure the marker is drawn on initialization
+            if (lastKnownLatLon && myGpsMarker === null) {
+                myGpsMarker = L.marker([initialLat, initialLon]).addTo(mymap)
+                    .bindPopup('Last Known Radio Position').openPopup();
+            }
+
+            // Removed the previous example marker to avoid clutter.
         }
 
         // Event listener for when the Map tab is shown
@@ -1358,11 +1438,18 @@
             });
         }
 
+        // Helper function to check WebSocket connection status
+        function isCommanderConnected() {
+            // Check if commanderWs is defined and its state is OPEN (1)
+            // WebSocket.OPEN is a constant equal to 1.
+            return commanderWs && commanderWs.readyState === 1; 
+        }
+
         // Function to update connect button visibility based on screen size and connection status
         function updateConnectButtonVisibility() {
             const isLargeScreen = window.innerWidth >= 992; // Bootstrap's 'lg' breakpoint
 
-            if (!bluetoothDevice || !bluetoothDevice.gatt.connected) {
+            if (!isCommanderConnected()) {
                 if (isLargeScreen) {
                     leftColumnConnectButton.style.display = 'block';
                 } else {
@@ -1379,7 +1466,9 @@
 
         // Show Connect button when overlay is active and not connected
         function updateConnectButtonVisibilityInOverlay() {
-            const isConnected = bluetoothDevice && bluetoothDevice.gatt && bluetoothDevice.gatt.connected;
+            // Use the updated connection check
+            const isConnected = isCommanderConnected(); 
+            
             if (!isConnected && leftColumn.classList.contains('overlay-visible')) {
                 leftColumnConnectButton.style.display = 'block';
             } else if (!isConnected && window.innerWidth >= 992) {

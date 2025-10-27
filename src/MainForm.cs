@@ -212,9 +212,101 @@ namespace HTCommander
             speakButton_Click(null, null);
         }
 
-        /// <summary>
-        /// Web interface: Toggle voice-to-text
-        /// </summary>
+        // Update the existing BroadcastRadioStatus to send more detailed info
+        public void BroadcastRadioStatus()
+        {
+            if (webserver == null) return;
+
+            object statusData; // Change to object type
+
+            // If connected, add detailed status
+            if (radio.State == RadioState.Connected && radio.HtStatus != null && radio.Settings != null)
+            {
+                statusData = new
+                {
+                    type = "radio-status",
+                    state = radio.State.ToString(),
+                    connected = true,
+                    rssi = radio.HtStatus.rssi,
+                    battery = radio.BatteryAsPercentage,
+                    isInRx = radio.HtStatus.is_in_rx,
+                    isInTx = radio.HtStatus.is_in_tx,
+                    channelA = radio.Settings.channel_a,
+                    channelB = radio.Settings.channel_b,
+                    dualWatch = radio.Settings.double_channel == 1,
+                    scan = radio.Settings.scan,
+                    currentRegion = radio.HtStatus.curr_region
+                };
+            }
+            else
+            {
+                statusData = new
+                {
+                    type = "radio-status",
+                    state = radio.State.ToString(),
+                    connected = (radio.State == RadioState.Connected)
+                };
+            }
+
+            string json = JsonConvert.SerializeObject(statusData);
+            webserver.BroadcastString(json);
+        }
+
+        // Add new method to broadcast channel information
+        public void BroadcastChannelsUpdate()
+        {
+            if (webserver == null || radio.Channels == null) return;
+
+            var channelsData = new List<object>();
+
+            foreach (var channel in radio.Channels)
+            {
+                if (channel != null)
+                {
+                    channelsData.Add(new
+                    {
+                        id = channel.channel_id,
+                        name = channel.name_str,
+                        rxFreq = channel.rx_freq,
+                        txFreq = channel.tx_freq,
+                        rxFreqMhz = (channel.rx_freq / 1000000.0).ToString("F3"),
+                        txFreqMhz = (channel.tx_freq / 1000000.0).ToString("F3")
+                    });
+                }
+            }
+
+            var data = new
+            {
+                type = "channels",
+                channels = channelsData,
+                channelA = radio.Settings?.channel_a ?? -1,
+                channelB = radio.Settings?.channel_b ?? -1
+            };
+
+            string json = JsonConvert.SerializeObject(data);
+            webserver.BroadcastString(json);
+        }
+
+        // Add new method to broadcast GPS position
+        public void BroadcastGpsPosition()
+        {
+            if (webserver == null || radio.Position == null) return;
+
+            var positionData = new
+            {
+                type = "gps-position",
+                latitude = radio.Position.Latitude,
+                longitude = radio.Position.Longitude,
+                altitude = radio.Position.Altitude,
+                speed = radio.Position.Speed,
+                locked = radio.Position.IsGpsLocked(),
+                timestamp = DateTime.Now.ToString("o")
+            };
+
+            string json = JsonConvert.SerializeObject(positionData);
+            webserver.BroadcastString(json);
+        }
+
         public void WebToggleVoiceToText()
         {
             if (this.InvokeRequired)
@@ -636,6 +728,7 @@ namespace HTCommander
                 marker.ToolTipMode = MarkerTooltipMode.OnMouseOver;
                 mapMarkersOverlay.Markers.Add(marker);
                 centerToGpsButton.Enabled = centerToGPSToolStripMenuItem.Enabled = true;
+                BroadcastGpsPosition();
             }
         }
 
@@ -1214,6 +1307,7 @@ namespace HTCommander
                         }
 
                         UpdateInfo();
+                        BroadcastRadioStatus();
                         break;
                     case Radio.RadioUpdateNotification.ChannelInfo:
                         if (radio.Channels != null)
@@ -1222,6 +1316,7 @@ namespace HTCommander
                             CheckAprsChannel();
                             UpdateRadioDisplay();
                             UpdateInfo();
+                            BroadcastChannelsUpdate();
                         }
                         break;
                     case Radio.RadioUpdateNotification.BatteryAsPercentage:
@@ -1237,6 +1332,7 @@ namespace HTCommander
                         radioStatusToolStripMenuItem.Enabled = true;
                         UpdateRadioDisplay();
                         setupRegionMenu();
+                        BroadcastRadioStatus();
                         break;
                     case Radio.RadioUpdateNotification.Settings:
                         if (radioSettingsForm != null) { radioSettingsForm.UpdateInfo(); }
@@ -1247,6 +1343,7 @@ namespace HTCommander
                         UpdateRadioDisplay();
                         setupRegionMenu();
                         radioVolumeForm.UpdateInfo();
+                        BroadcastRadioStatus();
                         break;
                     case Radio.RadioUpdateNotification.BssSettings:
                         if (radioSettingsForm != null) { radioBssSettingsForm.UpdateInfo(); }

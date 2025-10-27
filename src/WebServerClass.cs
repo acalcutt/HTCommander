@@ -300,6 +300,29 @@ namespace HTCommander
 
                 parent.Debug($"WebSocket connected: {id}");
 
+                // Send initial connection state
+                if (parent.radio.State == Radio.RadioState.Connected)
+                {
+                    webSocketSender.EnqueueSend(Encoding.UTF8.GetBytes("wasconnected"), WebSocketMessageType.Text);
+
+                    // Send current radio status after a brief delay to ensure connection is ready
+                    await Task.Delay(100);
+                    parent.BroadcastRadioStatus();
+                    parent.BroadcastChannelsUpdate();
+                    if (parent.radio.Position != null && parent.radio.Position.Status == Radio.RadioCommandState.SUCCESS)
+                    {
+                        parent.BroadcastGpsPosition();
+                    }
+                }
+                else if (parent.radio.State == Radio.RadioState.Connecting)
+                {
+                    webSocketSender.EnqueueSend(Encoding.UTF8.GetBytes("connecting"), WebSocketMessageType.Text);
+                }
+                else
+                {
+                    webSocketSender.EnqueueSend(Encoding.UTF8.GetBytes("disconnected"), WebSocketMessageType.Text);
+                }
+
                 if (parent.radio.State == Radio.RadioState.Connected) { webSocketSender.EnqueueSend(Encoding.UTF8.GetBytes("wasconnected"), WebSocketMessageType.Text); }
                 else if (parent.radio.State == Radio.RadioState.Connecting) { webSocketSender.EnqueueSend(Encoding.UTF8.GetBytes("connecting"), WebSocketMessageType.Text); }
                 else { webSocketSender.EnqueueSend(Encoding.UTF8.GetBytes("disconnected"), WebSocketMessageType.Text); }
