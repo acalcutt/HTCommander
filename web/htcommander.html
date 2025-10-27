@@ -410,9 +410,16 @@
             transition: background-color 0.3s ease;
         }
 
-            .channelBox:hover {
-                background-color: #D3CC78;
-            }
+		.channelBox:hover {
+			background-color: #D3CC78;
+		}
+
+		.vfo-active {
+			background-color: #ffffc2; /* Light yellow background */
+			padding: 2px 5px;
+			border-radius: 3px;
+			border: 1px solid #ffcc00;
+		}
 </style>
 </head>
 <body>
@@ -457,13 +464,29 @@
         </div>
         <div id="radioChannels" class="radioChannels" style="display: none">
         </div>
-        <div id="radioStatus" style="position: absolute; z-index: 1000; top: 160px; left: 56px; right: 50px; text-align: center; color: lightgray">
+
+        <div id="vfoDisplay" style="position: absolute; top: 140px; left: 56px; right: 50px; text-align: center; color: lightgray">
+            <div id="vfoA" class="vfo-box" style="border-bottom: 1px solid #ccc; margin-bottom: 5px; padding-bottom: 5px;">
+                <div id="vfoALabel">--</div>
+                <div id="vfoAFreq">--.-- MHz</div>
+            </div>
+            <div id="vfoB" class="vfo-box">
+                <div id="vfoBLabel">--</div>
+                <div id="vfoBFreq">--.-- MHz</div>
+            </div>
+            <div id="radioMode" style="text-align: center; margin-top: 10px; font-size: 0.9em; color: #007bff;"></div>
+        </div>
+
+        <div id="rssi" style="position: absolute; z-index: 1000; top: 220px; left: 56px; right: 50px; height: 4px">
+          <div id="rssi2" style="width:0%; height:4px; background-color: white"></div>
+        </div>
+
+        <div id="radioStatus" style="position: absolute; z-index: 1000; top: 250px; left: 56px; right: 50px; text-align: center; color: lightgray">
             Disconnected
         </div>
-        <div id="rssi" style="position: absolute; z-index: 1000; top: 220px; left: 56px; right: 50px; height: 4px">
-            <div id="rssi2" style="width:0%; height:4px; background-color: white"></div>
-        </div>
-        <img src="images/radio.png" alt="Radio Device">
+
+        <img src="images/radio.png" alt="Radio Device">
+      </div>
     </div>
     <div class="main-content-area">
         <div class="tab-content-area">
@@ -625,10 +648,17 @@
         const leftColumnConnectButton = document.getElementById('leftColumnConnectButton');
 
         // Radio panel
-        const leftColumnDiv = document.getElementById('leftColumn');
-        const radioStatusDiv = document.getElementById('radioStatus');
-        const rssiDiv = document.getElementById('rssi2');
-        const radioChannelsDiv = document.getElementById('radioChannels');
+	    const leftColumnDiv = document.getElementById('leftColumn');
+	    const radioStatusDiv = document.getElementById('radioStatus');
+	    const rssiDiv = document.getElementById('rssi2');
+	    const radioChannelsDiv = document.getElementById('radioChannels');
+
+		// VFO Elements
+		const vfoALabel = document.getElementById('vfoALabel');
+		const vfoAFreq = document.getElementById('vfoAFreq');
+		const vfoBLabel = document.getElementById('vfoBLabel');
+		const vfoBFreq = document.getElementById('vfoBFreq');
+		const radioModeDiv = document.getElementById('radioMode');
         
         // Get menu bar elements
         const menuConnect = document.getElementById('menuConnect');
@@ -735,40 +765,40 @@
         }
 
         // --- Speech Recognition (STT) Functionality (toggleVoice updated to use commanderWs) ---
-		if ('SpeechRecognition' in window || 'webkitSpeechRecognition' in window) {
-			const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
-			recognition = new SpeechRecognition();
-			recognition.continuous = true;
-			recognition.interimResults = false;
-			recognition.lang = 'en-US';
+        if ('SpeechRecognition' in window || 'webkitSpeechRecognition' in window) {
+            const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+            recognition = new SpeechRecognition();
+            recognition.continuous = true;
+            recognition.interimResults = false;
+            recognition.lang = 'en-US';
 
-			recognition.onresult = function(event) {
-				const transcript = event.results[event.results.length - 1][0].transcript;
-				voiceInputEl.value = transcript;
-				voiceStatusDiv.innerHTML = `Voice-to-Text: **Enabled** (Last: "${transcript}")`;
-				sendVoice(transcript);
-			};
+            recognition.onresult = function(event) {
+                const transcript = event.results[event.results.length - 1][0].transcript;
+                voiceInputEl.value = transcript;
+                voiceStatusDiv.innerHTML = `Voice-to-Text: **Enabled** (Last: "${transcript}")`;
+                sendVoice(transcript);
+            };
 
-			recognition.onerror = function(event) {
-				console.error('Speech recognition error:', event.error);
-				voiceStatusDiv.innerHTML = `Voice-to-Text: **Error** (${event.error})`;
-				isVoiceEnabled = false;
-				toggleButton.textContent = 'Enable Voice (STT)';
-				if (recognition) recognition.stop(); 
-				commanderWs.send('voice-disable');
-			};
+            recognition.onerror = function(event) {
+                console.error('Speech recognition error:', event.error);
+                voiceStatusDiv.innerHTML = `Voice-to-Text: **Error** (${event.error})`;
+                isVoiceEnabled = false;
+                toggleButton.textContent = 'Enable Voice (STT)';
+                if (recognition) recognition.stop(); 
+                commanderWs.send('voice-disable');
+            };
 
-			recognition.onend = function() {
-				if (isVoiceEnabled) {
-					recognition.start();
-				}
-			};
-		} else {
-			console.warn("Speech Recognition not supported in this browser.");
-			toggleButton.disabled = true;
-			toggleButton.textContent = 'Voice Not Supported';
-			voiceStatusDiv.innerHTML = 'Voice-to-Text: **Not Supported**';
-		}
+            recognition.onend = function() {
+                if (isVoiceEnabled) {
+                    recognition.start();
+                }
+            };
+        } else {
+            console.warn("Speech Recognition not supported in this browser.");
+            toggleButton.disabled = true;
+            toggleButton.textContent = 'Voice Not Supported';
+            voiceStatusDiv.innerHTML = 'Voice-to-Text: **Not Supported**';
+        }
 
         function toggleVoice() {
             if (!recognition) return;
@@ -874,359 +904,415 @@
             return Array.prototype.map.call(new Uint8Array(buffer), x => ('00' + x.toString(16)).slice(-2)).join('');
         }
 
-		// WebSocket connection for communicating with MainForm.cs
-		let commanderWs = null;
-		var websocketMode = false; // Set to true by server when serving this page
+        // WebSocket connection for communicating with MainForm.cs
+        let commanderWs = null;
+        var websocketMode = false; // Set to true by server when serving this page
 
-		function connectWebSocket() {
-			if (!websocketMode) {
-				log('WebSocket mode not enabled', 'error');
-				return;
-			}
-			
-			commanderWs = new WebSocket('ws://' + window.location.host + '/websocket.aspx');
-			
-			commanderWs.onopen = function() {
-				log('Connected to HTCommander', 'success');
-			};
-			
-			commanderWs.onmessage = function(event) {
-				console.log('Received message:', event.data);	
-				// Handle binary data (radio commands from MainForm)
-				if (event.data instanceof ArrayBuffer || event.data instanceof Blob) {
-					if (event.data instanceof Blob) {
-						event.data.arrayBuffer().then(buffer => {
-							const data = new Uint8Array(buffer);
-							handleRadioCommand(data);
-						});
-					} else {
-						const data = new Uint8Array(event.data);
-						handleRadioCommand(data);
-					}
-					return;
-				}
+        function connectWebSocket() {
+            if (!websocketMode) {
+                log('WebSocket mode not enabled', 'error');
+                return;
+            }
+            
+            commanderWs = new WebSocket('ws://' + window.location.host + '/websocket.aspx');
+            
+            commanderWs.onopen = function() {
+                log('Connected to HTCommander', 'success');
+            };
+            
+            commanderWs.onmessage = function(event) {
+                console.log('Received message:', event.data);    
+                // Handle binary data (radio commands from MainForm)
+                if (event.data instanceof ArrayBuffer || event.data instanceof Blob) {
+                    if (event.data instanceof Blob) {
+                        event.data.arrayBuffer().then(buffer => {
+                            const data = new Uint8Array(buffer);
+                            handleRadioCommand(data);
+                        });
+                    } else {
+                        const data = new Uint8Array(event.data);
+                        handleRadioCommand(data);
+                    }
+                    return;
+                }
 
-				const message = event.data;
-				
-				// Ensure message is a string
-				if (typeof message !== 'string') {
-					console.error('Unexpected message type:', typeof message);
-					return;
-				}
-				
-				// Try to parse as JSON first
-				try {
-					const data = JSON.parse(message);
-					
-					// Handle different JSON message types
-					if (data.type === 'voice') {
-						handleVoiceData(data);
-						return;
-					} else if (data.type === 'radio-status') {
-						handleRadioStatus(data);
-						return;
-					} else if (data.type === 'channels') {
-						handleChannelsUpdate(data);
-						return;
-					} else if (data.type === 'gps-position') {
-						handleGpsPosition(data);
-						return;
-					}
-					
-				} catch (e) {
-					// Not JSON, handle as plain text message
-				}
-				
-				// Handle plain text messages
-				if (message.startsWith('log:')) {
-					log(message.substring(4), 'info');
-				} else if (message === 'connected') {
-					log('Radio connected', 'success');
-					menuConnect.classList.add('disabled');
-					menuDisconnect.classList.remove('disabled');
-					radioStatusDiv.textContent = 'Connected';
-				} else if (message === 'connecting') {
-					log('Radio connecting...', 'info');
-					radioStatusDiv.textContent = 'Connecting...';
-				} else if (message === 'disconnected') {
-					log('Radio disconnected', 'info');
-					menuConnect.classList.remove('disabled');
-					menuDisconnect.classList.add('disabled');
-					radioStatusDiv.textContent = 'Disconnected';
-					radioChannelsDiv.style.display = 'none';
-					radioChannelsDiv.innerHTML = '';
-					rssiDiv.style.width = '0%';
-				} else if (message === 'wasconnected') {
-					log('Radio already connected', 'success');
-					menuConnect.classList.add('disabled');
-					menuDisconnect.classList.remove('disabled');
-					radioStatusDiv.textContent = 'Connected';
-				} else {
-					log(message, 'info');
-				}
-			};
-			
-			commanderWs.onerror = function(error) {
-				log('Connection error', 'error');
-				console.error('WebSocket error:', error);
-			};
-			
-			commanderWs.onclose = function() {
-				log('Disconnected from HTCommander', 'info');
-				menuConnect.classList.remove('disabled');
-				menuDisconnect.classList.add('disabled');
-				radioStatusDiv.textContent = 'Disconnected';
-				
-				// Attempt to reconnect after 3 seconds
-				setTimeout(connectWebSocket, 3000);
-			};
-		}
+                const message = event.data;
+                
+                // Ensure message is a string
+                if (typeof message !== 'string') {
+                    console.error('Unexpected message type:', typeof message);
+                    return;
+                }
+                
+                // Try to parse as JSON first
+                try {
+                    const data = JSON.parse(message);
+                    
+                    // Handle different JSON message types
+                    if (data.type === 'voice') {
+                        handleVoiceData(data);
+                        return;
+                    } else if (data.type === 'radio-status') {
+                        handleRadioStatus(data);
+                        return;
+                    } else if (data.type === 'channels') {
+                        handleChannelsUpdate(data);
+                        return;
+                    } else if (data.type === 'gps-position') {
+                        handleGpsPosition(data);
+                        return;
+                    }
+                    
+                } catch (e) {
+                    // Not JSON, handle as plain text message
+                }
+                
+                // Handle plain text messages
+                if (message.startsWith('log:')) {
+                    log(message.substring(4), 'info');
+                } else if (message === 'connected') {
+                    log('Radio connected', 'success');
+                    menuConnect.classList.add('disabled');
+                    menuDisconnect.classList.remove('disabled');
+                    radioStatusDiv.textContent = 'Connected';
+                } else if (message === 'connecting') {
+                    log('Radio connecting...', 'info');
+                    radioStatusDiv.textContent = 'Connecting...';
+                } else if (message === 'disconnected') {
+                    log('Radio disconnected', 'info');
+                    menuConnect.classList.remove('disabled');
+                    menuDisconnect.classList.add('disabled');
+                    radioStatusDiv.textContent = 'Disconnected';
+                    radioChannelsDiv.style.display = 'none';
+                    radioChannelsDiv.innerHTML = '';
+                    rssiDiv.style.width = '0%';
+                } else if (message === 'wasconnected') {
+                    log('Radio already connected', 'success');
+                    menuConnect.classList.add('disabled');
+                    menuDisconnect.classList.remove('disabled');
+                    radioStatusDiv.textContent = 'Connected';
+                } else {
+                    log(message, 'info');
+                }
+            };
+            
+            commanderWs.onerror = function(error) {
+                log('Connection error', 'error');
+                console.error('WebSocket error:', error);
+            };
+            
+            commanderWs.onclose = function() {
+                log('Disconnected from HTCommander', 'info');
+                menuConnect.classList.remove('disabled');
+                menuDisconnect.classList.add('disabled');
+                radioStatusDiv.textContent = 'Disconnected';
+                
+                // Attempt to reconnect after 3 seconds
+                setTimeout(connectWebSocket, 3000);
+            };
+        }
 
-		// Handle radio binary commands from MainForm
-		function handleRadioCommand(data) {
-			const hexString = arrayBufferToHexString(data);
-			//log(`Radio data: ${hexString}`, 'data');
-			
-			// Parse the command (same format as your Bluetooth code)
-			if (data.length < 4) return;
-			
-			const group = (data[0] << 8) + data[1];
-			const cmd = ((data[2] & 0x7F) << 8) + data[3];
-			
-			switch (group) {
-				case RadioCommandGroup.BASIC:
-					switch (cmd) {
-						case RadioBasicCommand.GET_DEV_INFO:
-							radioDevInfo = new RadioDevInfo(data);
-							log(`Firmware: ${radioDevInfo.soft_ver_str}`, 'success');
-							log(`Channel count: ${radioDevInfo.channel_count}`, 'success');
-							radioChannels = Array(radioDevInfo.channel_count);
-							break;
-							
-						case RadioBasicCommand.READ_RF_CH:
-							var channel = new RadioChannelInfo(data);
-							radioChannels[channel.channel_id] = channel;
-							if (channel.channel_id == (radioDevInfo.channel_count - 1)) { 
-								updateChannels(); 
-							}
-							break;
-							
-						case RadioBasicCommand.EVENT_NOTIFICATION:
-							if (data.length > 4 && data[4] === RadioNotification.HT_STATUS_CHANGED) {
-								radioHtStatus = new RadioHtStatus(data);
-								rssiDiv.style.width = ((radioHtStatus.rssi * 100) / 15) + '%';
-							}
-							break;
-							
-						default:
-							log(`Group: ${group}, Cmd: ${cmd}`, 'data');
-							break;
-					}
-					break;
-					
-				case RadioCommandGroup.EXTENDED:
-					log(`Extended command - Group: ${group}, Cmd: ${cmd}`, 'data');
-					break;
-			}
-		}
+        // Handle radio binary commands from MainForm
+        function handleRadioCommand(data) {
+            const hexString = arrayBufferToHexString(data);
+            //log(`Radio data: ${hexString}`, 'data');
+            
+            // Parse the command (same format as your Bluetooth code)
+            if (data.length < 4) return;
+            
+            const group = (data[0] << 8) + data[1];
+            const cmd = ((data[2] & 0x7F) << 8) + data[3];
+            
+            switch (group) {
+                case RadioCommandGroup.BASIC:
+                    switch (cmd) {
+                        case RadioBasicCommand.GET_DEV_INFO:
+                            radioDevInfo = new RadioDevInfo(data);
+                            log(`Firmware: ${radioDevInfo.soft_ver_str}`, 'success');
+                            log(`Channel count: ${radioDevInfo.channel_count}`, 'success');
+                            radioChannels = Array(radioDevInfo.channel_count);
+                            break;
+                            
+                        case RadioBasicCommand.READ_RF_CH:
+                            var channel = new RadioChannelInfo(data);
+                            radioChannels[channel.channel_id] = channel;
+                            if (channel.channel_id == (radioDevInfo.channel_count - 1)) { 
+                                updateChannels(); 
+                            }
+                            break;
+                            
+                        case RadioBasicCommand.EVENT_NOTIFICATION:
+                            if (data.length > 4 && data[4] === RadioNotification.HT_STATUS_CHANGED) {
+                                radioHtStatus = new RadioHtStatus(data);
+                                rssiDiv.style.width = ((radioHtStatus.rssi * 100) / 15) + '%';
+                            }
+                            break;
+                            
+                        default:
+                            log(`Group: ${group}, Cmd: ${cmd}`, 'data');
+                            break;
+                    }
+                    break;
+                    
+                case RadioCommandGroup.EXTENDED:
+                    log(`Extended command - Group: ${group}, Cmd: ${cmd}`, 'data');
+                    break;
+            }
+        }
 
-		function handleVoiceData(data) {
-			addVoiceEntry(data);
-			if (!data.outgoing) {
-				speakText(data.text);
-			}
-		}
+        function handleVoiceData(data) {
+            addVoiceEntry(data);
+            if (!data.outgoing) {
+                speakText(data.text);
+            }
+        }
 
-		function addVoiceEntry(data) {
-			const entry = document.createElement('div');
-			entry.className = 'voice-entry ' + (data.outgoing ? 'voice-outgoing' : 'voice-incoming');
-			
-			const timeSpan = document.createElement('div');
-			timeSpan.className = 'voice-time';
-			const date = data.time ? new Date(data.time) : new Date();
-			timeSpan.textContent = date.toLocaleString() + (data.channel ? ' - ' + data.channel : '');
-			
-			const textSpan = document.createElement('div');
-			textSpan.textContent = data.text;
-			
-			entry.appendChild(timeSpan);
-			entry.appendChild(textSpan);
-			voiceHistoryDiv.insertBefore(entry, voiceHistoryDiv.firstChild); // Add to top like chat
-			voiceHistoryDiv.scrollTop = 0; // Scroll to top to see newest message
-		}
+        function addVoiceEntry(data) {
+            const entry = document.createElement('div');
+            entry.className = 'voice-entry ' + (data.outgoing ? 'voice-outgoing' : 'voice-incoming');
+            
+            const timeSpan = document.createElement('div');
+            timeSpan.className = 'voice-time';
+            const date = data.time ? new Date(data.time) : new Date();
+            timeSpan.textContent = date.toLocaleString() + (data.channel ? ' - ' + data.channel : '');
+            
+            const textSpan = document.createElement('div');
+            textSpan.textContent = data.text;
+            
+            entry.appendChild(timeSpan);
+            entry.appendChild(textSpan);
+            voiceHistoryDiv.insertBefore(entry, voiceHistoryDiv.firstChild); // Add to top like chat
+            voiceHistoryDiv.scrollTop = 0; // Scroll to top to see newest message
+        }
 
-		// Handle radio status updates
-		function handleRadioStatus(data) {
-			if (data.connected) {
-				radioStatusDiv.textContent = '';
-				
-				// Update RSSI
-				if (data.rssi !== undefined) {
-					rssiDiv.style.width = ((data.rssi * 100) / 15) + '%';
-				}
-				
-				// Update battery if available
-				if (data.battery !== undefined) {
-					// You could display battery % somewhere if you add a UI element for it
-					console.log('Battery:', data.battery + '%');
-				}
-				
-				// Update channels display if we have channel info
+        // Handle radio status updates
+        function handleRadioStatus(data) {
+            if (data.connected) {
+                radioStatusDiv.textContent = '';
+                
+                // Update RSSI
+                if (data.rssi !== undefined) {
+                    rssiDiv.style.width = ((data.rssi * 100) / 15) + '%';
+                }
+                
+                // Update battery if available
+                if (data.battery !== undefined) {
+                    // You could display battery % somewhere if you add a UI element for it
+                    console.log('Battery:', data.battery + '%');
+                }
+                
+				// Update channels display and VFO text if we have channel info
 				if (radioChannels && data.channelA !== undefined) {
 					updateChannelsDisplay(data.channelA, data.channelB, data.dualWatch, data.scan);
 				}
-			} else {
+            } else {
+				// SHOW simple status text, HIDE detailed VFO display
 				radioStatusDiv.textContent = data.state || 'Disconnected';
+				radioStatusDiv.style.display = 'block'; 
+				vfoDisplayDiv.style.display = 'none'; // Hide VFO details
+				
 				rssiDiv.style.width = '0%';
 				radioChannelsDiv.style.display = 'none';
 				radioChannelsDiv.innerHTML = '';
-			}
-		}
+            }
+        }
 
-		// Handle channels update
-		function handleChannelsUpdate(data) {
-			radioChannels = data.channels;
-			updateChannelsDisplay(data.channelA, data.channelB, false, false);
-		}
+        // Handle channels update
+        function handleChannelsUpdate(data) {
+            radioChannels = data.channels;
+            updateChannelsDisplay(data.channelA, data.channelB, false, false);
+        }
 
-		function handleGpsPosition(data) {
-			const lat = data.latitude;
-			const lon = data.longitude;
-			const locked = data.locked;
-			const speed = data.speed;
-			const altitude = data.altitude;
-
-			// 1. Store position for map initialization if the map is not ready yet
-			lastKnownLatLon = { lat, lon };
-			
-			// Log the event for debug purposes
-			log(`GPS Update: Lat=${lat.toFixed(6)}, Lon=${lon.toFixed(6)}, Alt=${altitude}m`, 'data');
-			
-			if (mymap === null) {
-				// If the map isn't initialized (i.e., user hasn't clicked the Map tab yet), stop here.
+		function updateVfoDisplay(channelAIndex, channelBIndex, dualWatch, scan) {
+			if (!radioChannels || radioChannels.length === 0 || channelAIndex === -1) {
+				vfoALabel.textContent = '--';
+				vfoAFreq.textContent = '--.-- MHz';
+				vfoBLabel.textContent = '--';
+				vfoBFreq.textContent = '--.-- MHz';
+				radioModeDiv.textContent = 'Mode: ---';
 				return;
 			}
 
-			// 2. Prepare Leaflet objects
-			const newLatLng = L.latLng(lat, lon);
-			const popupContent = `
-				<b>Radio Position</b><br>
-				Lat: ${lat.toFixed(6)}<br>
-				Lon: ${lon.toFixed(6)}<br>
-				Alt: ${altitude} m<br>
-				Speed: ${speed} m/s
-			`;
+			const channelA = radioChannels[channelAIndex];
+			
+			// --- Update VFO A ---
+			vfoALabel.textContent = `${channelA.name || `CH ${channelAIndex + 1}`}`;
+			vfoAFreq.textContent = `${channelA.rxFreqMhz || '---'} MHz`;
+			
+			const vfoABox = vfoAFreq.closest('.vfo-box');
+			const vfoBBox = vfoBFreq.closest('.vfo-box');
 
-			// 3. Create or Update Marker
-			if (myGpsMarker === null) {
-				// Create the marker if it doesn't exist
-				myGpsMarker = L.marker(newLatLng).addTo(mymap);
-				myGpsMarker.bindPopup(popupContent).openPopup();
-				mymap.setView(newLatLng, 15); // Center and zoom in the first time
+			// --- Update VFO B ---
+			if (dualWatch && channelBIndex !== -1) {
+				const channelB = radioChannels[channelBIndex];
+				vfoBLabel.textContent = `${channelB.name || `CH ${channelBIndex + 1}`}`;
+				vfoBFreq.textContent = `${channelB.rxFreqMhz || '---'} MHz`;
+				
+				// Remove highlighting when dual watch is on (as we don't know which is actively listening yet)
+				vfoABox.classList.remove('vfo-active');
+				vfoBBox.classList.remove('vfo-active');
+				
 			} else {
-				// Update marker position and popup content
-				myGpsMarker.setLatLng(newLatLng);
-				myGpsMarker.setPopupContent(popupContent);
-				
-				// Center the map on the new location if GPS is locked
-				if (locked) {
-					mymap.panTo(newLatLng); 
-				}
+				vfoBLabel.textContent = 'Disabled';
+				vfoBFreq.textContent = '---';
+				vfoBBox.classList.remove('vfo-active');
+				vfoABox.classList.add('vfo-active'); // VFO A is primary if B is disabled
 			}
-		}
 
-		function updateChannelsDisplay(channelA, channelB, dualWatch, scan) {
-			if (!radioChannels || radioChannels.length === 0) return;
-			
-			let html = '';
-			let channelCount = 0;
-			
-			for (let i = 0; i < radioChannels.length; i++) {
-				const channel = radioChannels[i];
-				let channelName = channel.name;
-				
-				if (!channelName || channelName === "") {
-					channelName = null;
-				}
-				
-				if (channelName !== null) {
-					const isActive = (i === channelA) || (dualWatch && i === channelB);
-					const activeClass = isActive ? ' style="background-color: #D3CC78;"' : '';
-					html += `<div id="channel${i}" onclick="selectChannel(${i})" class="channelBox"${activeClass}>${channelName}</div>`;
-					channelCount++;
-				}
-			}
-			
-			radioChannelsDiv.innerHTML = html;
-			radioChannelsDiv.style.display = channelCount > 0 ? 'flex' : 'none';
-			
-			// Update VFO display
-			updateVfoDisplay(channelA, channelB, dualWatch, scan);
-		}
-
-		// Send commands to MainForm via WebSocket
-		function sendCommand(command) {
-			if (commanderWs && commanderWs.readyState === WebSocket.OPEN) {
-				commanderWs.send(command);
+			// --- Update Radio Mode Indicator ---
+			let modeText = 'Mode: ';
+			if (scan) {
+				modeText += 'Scanning (A/B)';
+				vfoABox.classList.remove('vfo-active'); 
+				vfoBBox.classList.remove('vfo-active');
+			} else if (dualWatch) {
+				modeText += 'Dual Watch (A & B)';
 			} else {
-				log('Not connected to HTCommander', 'error');
+				modeText += 'VFO A Only';
+				vfoABox.classList.add('vfo-active'); 
+				vfoBBox.classList.remove('vfo-active');
 			}
+			radioModeDiv.textContent = modeText;
 		}
 
-		// Menu bar event listeners (now send commands to MainForm)
-		menuConnect.addEventListener('click', (event) => {
-			event.preventDefault();
-			if (!menuConnect.classList.contains('disabled')) {
-				sendCommand('connect');
-				log('Requesting radio connection...', 'info');
-			}
-		});
+        function handleGpsPosition(data) {
+            const lat = data.latitude;
+            const lon = data.longitude;
+            const locked = data.locked;
+            const speed = data.speed;
+            const altitude = data.altitude;
 
-		menuDisconnect.addEventListener('click', (event) => {
-			event.preventDefault();
-			if (!menuDisconnect.classList.contains('disabled')) {
-				sendCommand('disconnect');
-				log('Requesting radio disconnection...', 'info');
-			}
-		});
+            // 1. Store position for map initialization if the map is not ready yet
+            lastKnownLatLon = { lat, lon };
+            
+            // Log the event for debug purposes
+            log(`GPS Update: Lat=${lat.toFixed(6)}, Lon=${lon.toFixed(6)}, Alt=${altitude}m`, 'data');
+            
+            if (mymap === null) {
+                // If the map isn't initialized (i.e., user hasn't clicked the Map tab yet), stop here.
+                return;
+            }
 
-		// Send APRS message via WebSocket
-		sendAprsButton.addEventListener('click', async () => {
-			const aprsMessage = aprsMessageInput.value.trim();
-			if (!aprsMessage) {
-				log('APRS message input is empty.', 'error');
-				return;
-			}
+            // 2. Prepare Leaflet objects
+            const newLatLng = L.latLng(lat, lon);
+            const popupContent = `
+                <b>Radio Position</b><br>
+                Lat: ${lat.toFixed(6)}<br>
+                Lon: ${lon.toFixed(6)}<br>
+                Alt: ${altitude} m<br>
+                Speed: ${speed} m/s
+            `;
 
-			sendCommand('aprs:' + aprsMessage);
-			aprsData("YOU", aprsMessage, "outbound");
-			log('APRS message sent', 'success');
-			aprsMessageInput.value = '';
-		});
+            // 3. Create or Update Marker
+            if (myGpsMarker === null) {
+                // Create the marker if it doesn't exist
+                myGpsMarker = L.marker(newLatLng).addTo(mymap);
+                myGpsMarker.bindPopup(popupContent).openPopup();
+                mymap.setView(newLatLng, 15); // Center and zoom in the first time
+            } else {
+                // Update marker position and popup content
+                myGpsMarker.setLatLng(newLatLng);
+                myGpsMarker.setPopupContent(popupContent);
+                
+                // Center the map on the new location if GPS is locked
+                if (locked) {
+                    mymap.panTo(newLatLng); 
+                }
+            }
+        }
 
-		// Handle Enter key in APRS input
-		aprsMessageInput.addEventListener('keypress', function(event) {
-			if (event.key === 'Enter') {
-				event.preventDefault();
-				sendAprsButton.click();
-			}
-		});
+        function updateChannelsDisplay(channelA, channelB, dualWatch, scan) {
+            if (!radioChannels || radioChannels.length === 0) return;
+            
+            let html = '';
+            let channelCount = 0;
+            
+            for (let i = 0; i < radioChannels.length; i++) {
+                const channel = radioChannels[i];
+                let channelName = channel.name;
+                
+                if (!channelName || channelName === "") {
+                    channelName = null;
+                }
+                
+                if (channelName !== null) {
+                    const isActive = (i === channelA) || (dualWatch && i === channelB);
+                    const activeClass = isActive ? ' style="background-color: #D3CC78;"' : '';
+                    html += `<div id="channel${i}" onclick="selectChannel(${i})" class="channelBox"${activeClass}>${channelName}</div>`;
+                    channelCount++;
+                }
+            }
+            
+            radioChannelsDiv.innerHTML = html;
+            radioChannelsDiv.style.display = channelCount > 0 ? 'flex' : 'none';
+            
+            // Update VFO display
+            updateVfoDisplay(channelA, channelB, dualWatch, scan);
+        }
 
-		// Start WebSocket connection
-		if (websocketMode) {
-			connectWebSocket();
-		} else {
-			log('WebSocket mode not enabled. Please access via the application.', 'error');
-		}
+        // Send commands to MainForm via WebSocket
+        function sendCommand(command) {
+            if (commanderWs && commanderWs.readyState === WebSocket.OPEN) {
+                commanderWs.send(command);
+            } else {
+                log('Not connected to HTCommander', 'error');
+            }
+        }
 
-		// Initial UI state
-		document.addEventListener('DOMContentLoaded', () => {
-			menuConnect.classList.remove('disabled');
-			menuDisconnect.classList.add('disabled');
-			menuSendCommand.classList.add('disabled');
-			modalSendCommandButton.disabled = true;
-			sendAprsButton.disabled = true;
-		});
+        // Menu bar event listeners (now send commands to MainForm)
+        menuConnect.addEventListener('click', (event) => {
+            event.preventDefault();
+            if (!menuConnect.classList.contains('disabled')) {
+                sendCommand('connect');
+                log('Requesting radio connection...', 'info');
+            }
+        });
+
+        menuDisconnect.addEventListener('click', (event) => {
+            event.preventDefault();
+            if (!menuDisconnect.classList.contains('disabled')) {
+                sendCommand('disconnect');
+                log('Requesting radio disconnection...', 'info');
+            }
+        });
+
+        // Send APRS message via WebSocket
+        sendAprsButton.addEventListener('click', async () => {
+            const aprsMessage = aprsMessageInput.value.trim();
+            if (!aprsMessage) {
+                log('APRS message input is empty.', 'error');
+                return;
+            }
+
+            sendCommand('aprs:' + aprsMessage);
+            aprsData("YOU", aprsMessage, "outbound");
+            log('APRS message sent', 'success');
+            aprsMessageInput.value = '';
+        });
+
+        // Handle Enter key in APRS input
+        aprsMessageInput.addEventListener('keypress', function(event) {
+            if (event.key === 'Enter') {
+                event.preventDefault();
+                sendAprsButton.click();
+            }
+        });
+
+        // Start WebSocket connection
+        if (websocketMode) {
+            connectWebSocket();
+        } else {
+            log('WebSocket mode not enabled. Please access via the application.', 'error');
+        }
+
+        // Initial UI state
+        document.addEventListener('DOMContentLoaded', () => {
+            menuConnect.classList.remove('disabled');
+            menuDisconnect.classList.add('disabled');
+            menuSendCommand.classList.add('disabled');
+            modalSendCommandButton.disabled = true;
+            sendAprsButton.disabled = true;
+        });
 
         function updateChannels() {
             var html = '', channelCount = 0;
