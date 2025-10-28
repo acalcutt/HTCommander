@@ -69,6 +69,7 @@ namespace HTCommander
             "Small.en, 488 MB, English",
             "Medium, 1.53 GB",
             "Medium.en, 1.53 GB, English",
+            "large-v3-turbo, 1.62 GB",
             //"Large-v3-turbo-q5_0, 574 MB"
             //"Large-v1, 3.09 GB",
             //"Large-v2, 3.09 GB",
