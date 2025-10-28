@@ -20,6 +20,7 @@ using GMap.NET.MapProviders;
 using GMap.NET.WindowsForms;
 using GMap.NET.WindowsForms.Markers;
 using HTCommander.radio;
+using System.Data.SqlClient;
 using NAudio.Wave;
 using System;
 using System.Collections.Generic;
@@ -113,6 +114,11 @@ namespace HTCommander
         public int mapFilterMinutes = 0;
         public string TerminalLastDone = null;
 
+        // Database fields
+        public DatabaseSettingsForm databaseSettingsForm = null;
+        private string sqlConnectionString = null;
+        private bool databaseEnabled = false;
+
         // Mailboxes
         public int SelectedMailbox = 0;
         public string[] MailBoxesNames = { "Inbox", "Outbox", "Draft", "Sent", "Archive", "Trash" };
@@ -196,6 +202,112 @@ namespace HTCommander
             return msgId;
         }
 
+        private void InitializeDatabase()
+        {
+            if (string.IsNullOrEmpty(sqlConnectionString)) return;
+
+            try
+            {
+                using (var conn = new SqlConnection(sqlConnectionString))
+                {
+                    conn.Open();
+
+                    // Create RadioStatus table
+                    var createRadioStatus = @"
+                IF NOT EXISTS (SELECT * FROM sys.tables WHERE name = 'RadioStatus')
+                CREATE TABLE RadioStatus (
+                    Id BIGINT IDENTITY(1,1) PRIMARY KEY,
+                    Timestamp DATETIME2 NOT NULL DEFAULT GETDATE(),
+                    State NVARCHAR(50),
+                    Connected BIT,
+                    RSSI INT,
+                    Battery INT,
+                    IsInRx BIT,
+                    IsInTx BIT,
+                    ChannelA INT,
+                    ChannelB INT,
+                    DualWatch BIT,
+                    Scan BIT,
+                    CurrentRegion INT,
+                    CurrentChannelId INT
+                )";
+
+                    // Create Channels table
+                    var createChannels = @"
+                IF NOT EXISTS (SELECT * FROM sys.tables WHERE name = 'Channels')
+                CREATE TABLE Channels (
+                    Id INT PRIMARY KEY,
+                    Name NVARCHAR(100),
+                    RxFreq BIGINT,
+                    TxFreq BIGINT,
+                    RxFreqMhz NVARCHAR(20),
+                    TxFreqMhz NVARCHAR(20),
+                    LastUpdated DATETIME2 NOT NULL DEFAULT GETDATE()
+                )";
+
+                    // Create VoiceMessages table
+                    var createVoiceMessages = @"
+                IF NOT EXISTS (SELECT * FROM sys.tables WHERE name = 'VoiceMessages')
+                CREATE TABLE VoiceMessages (
+                    Id BIGINT IDENTITY(1,1) PRIMARY KEY,
+                    Timestamp DATETIME2 NOT NULL,
+                    Text NVARCHAR(MAX),
+                    Channel NVARCHAR(100),
+                    Completed BIT,
+                    Outgoing BIT
+                )";
+
+                    // Create GpsPositions table
+                    var createGpsPositions = @"
+                IF NOT EXISTS (SELECT * FROM sys.tables WHERE name = 'GpsPositions')
+                CREATE TABLE GpsPositions (
+                    Id BIGINT IDENTITY(1,1) PRIMARY KEY,
+                    Timestamp DATETIME2 NOT NULL,
+                    Latitude FLOAT,
+                    Longitude FLOAT,
+                    Altitude FLOAT,
+                    Speed FLOAT,
+                    Locked BIT
+                )";
+
+                    // Create AprsMessages table
+                    var createAprsMessages = @"
+                IF NOT EXISTS (SELECT * FROM sys.tables WHERE name = 'AprsMessages')
+                CREATE TABLE AprsMessages (
+                    Id BIGINT IDENTITY(1,1) PRIMARY KEY,
+                    Timestamp DATETIME2 NOT NULL,
+                    FromCallsign NVARCHAR(50),
+                    ToCallsign NVARCHAR(50),
+                    MessageText NVARCHAR(MAX),
+                    MessageId NVARCHAR(10),
+                    Outgoing BIT,
+                    AuthState INT
+                )";
+
+                    using (var cmd = new SqlCommand(createRadioStatus, conn))
+                        cmd.ExecuteNonQuery();
+
+                    using (var cmd = new SqlCommand(createChannels, conn))
+                        cmd.ExecuteNonQuery();
+
+                    using (var cmd = new SqlCommand(createVoiceMessages, conn))
+                        cmd.ExecuteNonQuery();
+
+                    using (var cmd = new SqlCommand(createGpsPositions, conn))
+                        cmd.ExecuteNonQuery();
+
+                    using (var cmd = new SqlCommand(createAprsMessages, conn))
+                        cmd.ExecuteNonQuery();
+
+                    DebugTrace("Database initialized successfully");
+                }
+            }
+            catch (Exception ex)
+            {
+                DebugTrace($"Database initialization error: {ex.Message}");
+            }
+        }
+
         /// <summary>
         /// Web interface: Send voice command
         /// </summary>
@@ -210,6 +322,12 @@ namespace HTCommander
             if (string.IsNullOrWhiteSpace(text)) return;
             speakTextBox.Text = text;
             speakButton_Click(null, null);
+
+            // Log outgoing voice to database
+            if (databaseEnabled)
+            {
+                Task.Run(() => LogVoiceMessageToDatabase(text, "Local", DateTime.Now, true, true));
+            }
         }
 
         // Update the existing BroadcastRadioStatus to send more detailed info
@@ -250,7 +368,216 @@ namespace HTCommander
             }
 
             string json = JsonConvert.SerializeObject(statusData);
-            webserver.BroadcastString(json);
+
+            // Broadcast to web clients
+            if (webserver != null)
+            {
+                webserver.BroadcastString(json);
+            }
+
+            // Log to database
+            if (databaseEnabled)
+            {
+                Task.Run(() => LogRadioStatusToDatabase(statusData));
+            }
+        }
+
+        private async Task LogRadioStatusToDatabase(object statusData)
+        {
+            if (string.IsNullOrEmpty(sqlConnectionString)) return;
+
+            try
+            {
+                using (var conn = new SqlConnection(sqlConnectionString))
+                {
+                    await conn.OpenAsync();
+
+                    var data = JsonConvert.DeserializeObject<Dictionary<string, object>>(
+                        JsonConvert.SerializeObject(statusData));
+
+                    var sql = @"
+                INSERT INTO RadioStatus (State, Connected, RSSI, Battery, IsInRx, IsInTx, 
+                                        ChannelA, ChannelB, DualWatch, Scan, CurrentRegion, CurrentChannelId)
+                VALUES (@State, @Connected, @RSSI, @Battery, @IsInRx, @IsInTx, 
+                        @ChannelA, @ChannelB, @DualWatch, @Scan, @CurrentRegion, @CurrentChannelId)";
+
+                    using (var cmd = new SqlCommand(sql, conn))
+                    {
+                        cmd.Parameters.AddWithValue("@State", GetValue(data, "state"));
+                        cmd.Parameters.AddWithValue("@Connected", GetValue(data, "connected"));
+                        cmd.Parameters.AddWithValue("@RSSI", GetValue(data, "rssi"));
+                        cmd.Parameters.AddWithValue("@Battery", GetValue(data, "battery"));
+                        cmd.Parameters.AddWithValue("@IsInRx", GetValue(data, "isInRx"));
+                        cmd.Parameters.AddWithValue("@IsInTx", GetValue(data, "isInTx"));
+                        cmd.Parameters.AddWithValue("@ChannelA", GetValue(data, "channelA"));
+                        cmd.Parameters.AddWithValue("@ChannelB", GetValue(data, "channelB"));
+                        cmd.Parameters.AddWithValue("@DualWatch", GetValue(data, "dualWatch"));
+                        cmd.Parameters.AddWithValue("@Scan", GetValue(data, "scan"));
+                        cmd.Parameters.AddWithValue("@CurrentRegion", GetValue(data, "currentRegion"));
+                        cmd.Parameters.AddWithValue("@CurrentChannelId", GetValue(data, "currentChannelId"));
+
+                        await cmd.ExecuteNonQueryAsync();
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                DebugTrace($"Error logging radio status to database: {ex.Message}");
+            }
+        }
+
+        private async Task LogChannelsToDatabase()
+        {
+            if (string.IsNullOrEmpty(sqlConnectionString) || radio.Channels == null) return;
+
+            try
+            {
+                using (var conn = new SqlConnection(sqlConnectionString))
+                {
+                    await conn.OpenAsync();
+
+                    foreach (var channel in radio.Channels)
+                    {
+                        if (channel == null) continue;
+
+                        var sql = @"
+                    MERGE Channels AS target
+                    USING (SELECT @Id AS Id) AS source
+                    ON target.Id = source.Id
+                    WHEN MATCHED THEN
+                        UPDATE SET Name = @Name, RxFreq = @RxFreq, TxFreq = @TxFreq, 
+                                   RxFreqMhz = @RxFreqMhz, TxFreqMhz = @TxFreqMhz, LastUpdated = GETDATE()
+                    WHEN NOT MATCHED THEN
+                        INSERT (Id, Name, RxFreq, TxFreq, RxFreqMhz, TxFreqMhz)
+                        VALUES (@Id, @Name, @RxFreq, @TxFreq, @RxFreqMhz, @TxFreqMhz);";
+
+                        using (var cmd = new SqlCommand(sql, conn))
+                        {
+                            cmd.Parameters.AddWithValue("@Id", channel.channel_id);
+                            cmd.Parameters.AddWithValue("@Name", channel.name_str ?? (object)DBNull.Value);
+                            cmd.Parameters.AddWithValue("@RxFreq", channel.rx_freq);
+                            cmd.Parameters.AddWithValue("@TxFreq", channel.tx_freq);
+                            cmd.Parameters.AddWithValue("@RxFreqMhz",
+                                (channel.rx_freq / 1000000.0).ToString("F3"));
+                            cmd.Parameters.AddWithValue("@TxFreqMhz",
+                                (channel.tx_freq / 1000000.0).ToString("F3"));
+
+                            await cmd.ExecuteNonQueryAsync();
+                        }
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                DebugTrace($"Error logging channels to database: {ex.Message}");
+            }
+        }
+
+        private async Task LogVoiceMessageToDatabase(string text, string channel, DateTime time, bool completed, bool outgoing)
+        {
+            if (string.IsNullOrEmpty(sqlConnectionString)) return;
+
+            try
+            {
+                using (var conn = new SqlConnection(sqlConnectionString))
+                {
+                    await conn.OpenAsync();
+
+                    var sql = @"
+                INSERT INTO VoiceMessages (Timestamp, Text, Channel, Completed, Outgoing)
+                VALUES (@Timestamp, @Text, @Channel, @Completed, @Outgoing)";
+
+                    using (var cmd = new SqlCommand(sql, conn))
+                    {
+                        cmd.Parameters.AddWithValue("@Timestamp", time);
+                        cmd.Parameters.AddWithValue("@Text", text ?? (object)DBNull.Value);
+                        cmd.Parameters.AddWithValue("@Channel", channel ?? (object)DBNull.Value);
+                        cmd.Parameters.AddWithValue("@Completed", completed);
+                        cmd.Parameters.AddWithValue("@Outgoing", outgoing);
+
+                        await cmd.ExecuteNonQueryAsync();
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                DebugTrace($"Error logging voice message to database: {ex.Message}");
+            }
+        }
+
+        private async Task LogGpsPositionToDatabase()
+        {
+            if (string.IsNullOrEmpty(sqlConnectionString) || radio.Position == null) return;
+
+            try
+            {
+                using (var conn = new SqlConnection(sqlConnectionString))
+                {
+                    await conn.OpenAsync();
+
+                    var sql = @"
+                INSERT INTO GpsPositions (Timestamp, Latitude, Longitude, Altitude, Speed, Locked)
+                VALUES (@Timestamp, @Latitude, @Longitude, @Altitude, @Speed, @Locked)";
+
+                    using (var cmd = new SqlCommand(sql, conn))
+                    {
+                        cmd.Parameters.AddWithValue("@Timestamp", DateTime.Now);
+                        cmd.Parameters.AddWithValue("@Latitude", radio.Position.Latitude);
+                        cmd.Parameters.AddWithValue("@Longitude", radio.Position.Longitude);
+                        cmd.Parameters.AddWithValue("@Altitude", radio.Position.Altitude);
+                        cmd.Parameters.AddWithValue("@Speed", radio.Position.Speed);
+                        cmd.Parameters.AddWithValue("@Locked", radio.Position.IsGpsLocked());
+
+                        await cmd.ExecuteNonQueryAsync();
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                DebugTrace($"Error logging GPS position to database: {ex.Message}");
+            }
+        }
+
+        private async Task LogAprsMessageToDatabase(string fromCallsign, string toCallsign, string messageText,
+            string messageId, bool outgoing, int authState)
+        {
+            if (string.IsNullOrEmpty(sqlConnectionString)) return;
+
+            try
+            {
+                using (var conn = new SqlConnection(sqlConnectionString))
+                {
+                    await conn.OpenAsync();
+
+                    var sql = @"
+                INSERT INTO AprsMessages (Timestamp, FromCallsign, ToCallsign, MessageText, MessageId, Outgoing, AuthState)
+                VALUES (@Timestamp, @FromCallsign, @ToCallsign, @MessageText, @MessageId, @Outgoing, @AuthState)";
+
+                    using (var cmd = new SqlCommand(sql, conn))
+                    {
+                        cmd.Parameters.AddWithValue("@Timestamp", DateTime.Now);
+                        cmd.Parameters.AddWithValue("@FromCallsign", fromCallsign ?? (object)DBNull.Value);
+                        cmd.Parameters.AddWithValue("@ToCallsign", toCallsign ?? (object)DBNull.Value);
+                        cmd.Parameters.AddWithValue("@MessageText", messageText ?? (object)DBNull.Value);
+                        cmd.Parameters.AddWithValue("@MessageId", messageId ?? (object)DBNull.Value);
+                        cmd.Parameters.AddWithValue("@Outgoing", outgoing);
+                        cmd.Parameters.AddWithValue("@AuthState", authState);
+
+                        await cmd.ExecuteNonQueryAsync();
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                DebugTrace($"Error logging APRS message to database: {ex.Message}");
+            }
+        }
+
+        private object GetValue(Dictionary<string, object> data, string key)
+        {
+            if (data.ContainsKey(key) && data[key] != null)
+                return data[key];
+            return DBNull.Value;
         }
 
         // Add new method to broadcast channel information
@@ -285,7 +612,17 @@ namespace HTCommander
             };
 
             string json = JsonConvert.SerializeObject(data);
-            webserver.BroadcastString(json);
+
+            if (webserver != null)
+            {
+                webserver.BroadcastString(json);
+            }
+
+            // Log to database
+            if (databaseEnabled)
+            {
+                Task.Run(() => LogChannelsToDatabase());
+            }
         }
 
         // Add new method to broadcast GPS position
@@ -305,7 +642,17 @@ namespace HTCommander
             };
 
             string json = JsonConvert.SerializeObject(positionData);
-            webserver.BroadcastString(json);
+
+            if (webserver != null)
+            {
+                webserver.BroadcastString(json);
+            }
+
+            // Log to database
+            if (databaseEnabled)
+            {
+                Task.Run(() => LogGpsPositionToDatabase());
+            }
         }
 
         public void WebToggleVoiceToText()
@@ -344,6 +691,13 @@ namespace HTCommander
             radio.onRawCommand += Radio_onRawCommand;
             mainTabControl.SelectedTab = aprsTabPage;
 
+            // Setup the database if configured
+            databaseEnabled = (registry.ReadInt("DatabaseEnabled", 0) != 0);
+            sqlConnectionString = registry.ReadString("DatabaseConnectionString", "");
+            if (databaseEnabled && !string.IsNullOrEmpty(sqlConnectionString))
+            {
+                InitializeDatabase();
+            }
             // 
             // mapControl
             // 
@@ -780,7 +1134,12 @@ namespace HTCommander
 
         private void Radio_onTextReady(string text, string channel, DateTime time, bool completed)
         {
-            if (this.InvokeRequired) { this.BeginInvoke(new Radio.OnTextReadyHandler(Radio_onTextReady), text, channel, time, completed); return; }
+            if (this.InvokeRequired)
+            {
+                this.BeginInvoke(new Radio.OnTextReadyHandler(Radio_onTextReady), text, channel, time, completed);
+                return;
+            }
+
             if ((text == null) || (text.Trim().Length > 0))
             {
                 // Suspend painting
@@ -808,6 +1167,12 @@ namespace HTCommander
                     };
                     string json = JsonConvert.SerializeObject(voiceData);
                     webserver.BroadcastString(json);
+                }
+
+                // Log to database
+                if (databaseEnabled && text != null)
+                {
+                    Task.Run(() => LogVoiceMessageToDatabase(text.Trim(), channel, time, completed, false));
                 }
 
                 // If completed, append the text to the voice history file
@@ -2274,7 +2639,20 @@ namespace HTCommander
                     AddMapMarker(packet.addresses[1].CallSignWithId, aprsPacket.Position.CoordinateSet.Latitude.Value, aprsPacket.Position.CoordinateSet.Longitude.Value, packet.time);
                 }
             }
+            
+            if (databaseEnabled && aprsPacket != null && aprsPacket.DataType == PacketDataType.Message)
+            {
+                string fromCallsign = sender ? (callsign + "-" + stationId) : SenderCallsign;
+                string toCallsign = aprsPacket.MessageData.Addressee;
+                string messageText = aprsPacket.MessageData.MsgText;
+                string messageId = aprsPacket.MessageData.SeqId;
+                int authState = (int)packet.authState;
+
+                Task.Run(() => LogAprsMessageToDatabase(fromCallsign, toCallsign, messageText,
+                    messageId, sender, authState));
+            }
         }
+
 
         private void aprsTextBox_KeyPress(object sender, KeyPressEventArgs e)
         {
@@ -5596,6 +5974,20 @@ private void showAllMessagesToolStripMenuItem_CheckStateChanged(object sender, E
         {
             //AppendTerminalString(false, null, null, $"YAPP transfer error: {e.Error}");
             updateTerminalFileTransferProgress(TerminalFileTransferStates.Idle, "", 0, 0);
+        }
+
+        private void databaseSettingsToolStripMenuItem1_Click(object sender, EventArgs e)
+        {
+            if (databaseSettingsForm != null)
+            {
+                databaseSettingsForm.Focus();
+            }
+            else
+            {
+                databaseSettingsForm = new DatabaseSettingsForm(this);
+                databaseSettingsForm.FormClosed += (s, args) => { databaseSettingsForm = null; };
+                databaseSettingsForm.Show(this);
+            }
         }
     }
 }

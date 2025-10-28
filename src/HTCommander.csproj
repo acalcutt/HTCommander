@@ -171,6 +171,9 @@
       <DependentUpon>CantConnectForm.cs</DependentUpon>
     </Compile>
     <Compile Include="CustomTilePrefetcher.cs" />
+    <Compile Include="DatabaseSettingsForm.cs">
+      <SubType>Form</SubType>
+    </Compile>
     <Compile Include="EditBeaconSettingsForm.cs">
       <SubType>Form</SubType>
     </Compile>
