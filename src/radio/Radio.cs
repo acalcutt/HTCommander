@@ -269,9 +269,12 @@ namespace HTCommander
             if (IsTncFree())
             {
                 int delta = 0;
-                if (nextMinFreeChannelTime <= DateTime.Now) {
+                if (nextMinFreeChannelTime <= DateTime.Now)
+                {
                     delta = NextFreeChannelRandomTime();
-                } else {
+                }
+                else
+                {
                     delta = (int)(nextMinFreeChannelTime - DateTime.Now).TotalMilliseconds + NextFreeChannelRandomTime();
                 }
                 if (delta > 0)
@@ -387,7 +390,8 @@ namespace HTCommander
         private TncDataFragment frameAccumulator = null;
         private RadioBluetoothWin radioTransport;
 
-        public Radio() {
+        public Radio()
+        {
             radioAudio = new RadioAudio(this);
             radioAudio.OnDebugMessage += RadioAudio_OnDebugMessage;
             radioAudio.OnAudioStateChanged += RadioAudio_OnAudioStateChanged;
@@ -398,9 +402,9 @@ namespace HTCommander
             ClearChannelTimer.Enabled = false;
         }
 
-        private void RadioAudio_onTextReady(string text, string channel, DateTime time, bool completed)
+        private void RadioAudio_onTextReady(string text, string channel, DateTime time, bool completed, byte[] audioData)
         {
-            if (onTextReady != null) { onTextReady(text, channel, time, completed); }
+            if (onTextReady != null) { onTextReady(text, channel, time, completed, audioData); }
         }
 
         private void RadioAudio_onProcessingVoice(bool listening, bool processing)
@@ -456,7 +460,7 @@ namespace HTCommander
         public delegate void AudioStateChangedHandler(Radio sender, bool enabled);
         public event AudioStateChangedHandler OnAudioStateChanged;
 
-        public delegate void OnTextReadyHandler(string text, string channel, DateTime time, bool completed);
+        public delegate void OnTextReadyHandler(string text, string channel, DateTime time, bool completed, byte[] audioData);
         public event OnTextReadyHandler onTextReady;
 
         public delegate void OnProcessingVoiceHandler(bool listening, bool processing);

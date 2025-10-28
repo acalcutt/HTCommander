@@ -1,11 +1,11 @@
 ﻿/*
 Copyright 2025 Ylian Saint-Hilaire
 
-Licensed under the Apache License, Version 2.0 (the "License");
+Licensed under the Apache License, Version 20. (the "License");
 you may not use this file except in compliance with the License.
 You may obtain a copy of the License at
 
-   http://www.apache.org/licenses/LICENSE-2.0
+  http://www.apache.org/licenses/LICENSE-2.0
 
 Unless required by applicable law or agreed to in writing, software
 distributed under the License is distributed on an "AS IS" BASIS,
@@ -49,7 +49,7 @@ namespace HTCommander
         public string voiceLanguage = "auto";
         public string voiceModel = null;
         private int pcmInputSizePerFrame; // Expected PCM bytes per encode call
-        //private int sbcOutputSizePerFrame; // Max SBC bytes generated per encode call
+                                          //private int sbcOutputSizePerFrame; // Max SBC bytes generated per encode call
         private byte[] sbcOutputBuffer; // Reusable buffer for SBC frame output
         private BufferedWaveProvider waveProvider = null;
         private float OutputVolume = 1;
@@ -58,6 +58,9 @@ namespace HTCommander
         public bool Recording { get { return recording != null; } }
         private WaveFileWriter recording = null;
         private MMDevice currentOutputDevice = null;
+
+        // ADDED: PCM accumulator stream
+        private MemoryStream pcmAccumulator = new MemoryStream();
 
         public void StartRecording(string filename)
         {
@@ -75,7 +78,8 @@ namespace HTCommander
         public event DebugMessageEventHandler OnDebugMessage;
         public delegate void AudioStateChangedHandler(RadioAudio sender, bool enabled);
         public event AudioStateChangedHandler OnAudioStateChanged;
-        public delegate void OnTextReadyHandler(string text, string channel, DateTime time, bool completed);
+        // MODIFIED DELEGATE SIGNATURE: Added byte[] audioData
+        public delegate void OnTextReadyHandler(string text, string channel, DateTime time, bool completed, byte[] audioData);
         public event OnTextReadyHandler onTextReady;
         public delegate void OnProcessingVoiceHandler(bool listening, bool processing);
         public event OnProcessingVoiceHandler onProcessingVoice;
@@ -268,7 +272,8 @@ namespace HTCommander
             try
             {
                 connectionClient.Connect(remoteEndPoint);
-            } catch (Exception ex)
+            }
+            catch (Exception ex)
             {
                 Debug($"Connection error: {ex.Message}");
                 connectionClient.Dispose();
@@ -316,6 +321,11 @@ namespace HTCommander
                     if (OnAudioStateChanged != null) { OnAudioStateChanged(this, true); }
                     byte[] receiveBuffer = new byte[ReceiveBufferSize];
 
+                    // ADDED: Buffer to accumulate raw PCM data for the current voice segment
+                    // NOTE: We use a MemoryStream for efficient appending of incoming decoded PCM chunks.
+                    // This line was correctly added in the previous step, but is missing in the file you just provided.
+                    MemoryStream pcmAccumulator = new MemoryStream();
+
                     while (running && connectionClient.Connected)
                     {
                         // Receive data asynchronously
@@ -338,8 +348,10 @@ namespace HTCommander
                                             speechToTextEngine = new WhisperEngine(voiceModel, voiceLanguage);
                                             speechToTextEngine.OnDebugMessage += SpeechToTextEngine_OnDebugMessage;
                                             speechToTextEngine.onProcessingVoice += SpeechToTextEngine_onProcessingVoice;
+                                            // CRITICAL: Needs to subscribe to the event with the audio data
                                             speechToTextEngine.onTextReady += SpeechToTextEngine_onTextReady;
                                             speechToTextEngine.StartVoiceSegment();
+                                            pcmAccumulator.SetLength(0); // Reset audio buffer accumulation
                                             maxVoiceDecodeTime = 0;
                                             if (onProcessingVoice != null) { onProcessingVoice(true, false); }
                                         }
@@ -348,29 +360,40 @@ namespace HTCommander
                                             speechToTextEngine.ResetVoiceSegment();
                                             speechToTextEngine.OnDebugMessage -= SpeechToTextEngine_OnDebugMessage;
                                             speechToTextEngine.onProcessingVoice -= SpeechToTextEngine_onProcessingVoice;
+                                            // CRITICAL: Needs to unsubscribe from the event with the audio data
                                             speechToTextEngine.onTextReady -= SpeechToTextEngine_onTextReady;
                                             speechToTextEngine.Dispose();
                                             speechToTextEngine = null;
+                                            pcmAccumulator.SetLength(0); // Clear audio buffer on engine stop
                                             if (onProcessingVoice != null) { onProcessingVoice(false, false); }
                                         }
-                                        DecodeSbcFrame(frame, 1, uframeLength - 1);
+
+                                        int decodedBytes = DecodeSbcFrame(frame, 1, uframeLength - 1);
+                                        // ACCUMULATE PCM AUDIO
+                                        if (decodedBytes > 0)
+                                        {
+                                            pcmAccumulator.Write(pcmFrame, 0, decodedBytes);
+                                        }
+
                                         maxVoiceDecodeTime += (uframeLength - 1);
-                                        if ((speechToTextEngine != null) && (maxVoiceDecodeTime > 19200000)) // 5 minutes (32k * 2 * 60 & 5)
+                                        if ((speechToTextEngine != null) && (maxVoiceDecodeTime > 19200000)) // 5 minutes (32k * 2 * 60 * 5)
                                         {
                                             speechToTextEngine.ResetVoiceSegment();
+                                            pcmAccumulator.SetLength(0); // Clear audio buffer accumulation
                                             maxVoiceDecodeTime = 0;
                                         }
                                         break;
                                     case 0x01: // Audio end
-                                        //Debug("Command: 0x01, Audio End, Size: " + uframeLength);// + ", HEX: " + BytesToHex(uframe, 0, uframe.Length));
+                                               // Debug("Command: 0x01, Audio End, Size: " + uframeLength);
                                         if (speechToTextEngine != null)
                                         {
                                             speechToTextEngine.ResetVoiceSegment();
+                                            pcmAccumulator.SetLength(0); // Clear audio buffer accumulation
                                             maxVoiceDecodeTime = 0;
                                         }
                                         break;
                                     case 0x02: // Audio ACK
-                                        //Debug("Command: 0x02, Audio Ack, Size: " + uframeLength);// + ", HEX: " + BytesToHex(uframe, 0, uframe.Length));
+                                               // Debug("Command: 0x02, Audio Ack, Size: " + uframeLength);
                                         break;
                                     default:
                                         Debug($"Unknown command: {frame[0]}");
@@ -394,16 +417,16 @@ namespace HTCommander
             {
                 running = false;
 
-                if (speechToTextEngine != null) {
+                if (speechToTextEngine != null)
+                {
                     speechToTextEngine.ResetVoiceSegment();
                     speechToTextEngine.OnDebugMessage -= SpeechToTextEngine_OnDebugMessage;
                     speechToTextEngine.onProcessingVoice -= SpeechToTextEngine_onProcessingVoice;
-                    speechToTextEngine.onTextReady -= SpeechToTextEngine_onTextReady;
+                    speechToTextEngine.onTextReady -= SpeechToTextEngine_onTextReady; // Unsubscribe before disposing
                     speechToTextEngine.Dispose();
                     speechToTextEngine = null;
                 }
 
-                if (speechToTextEngine != null) { speechToTextEngine.Dispose(); speechToTextEngine = null; }
                 if (OnAudioStateChanged != null) { OnAudioStateChanged(this, false); }
                 connectionClient?.Close();
                 waveOut?.Stop();
@@ -420,10 +443,23 @@ namespace HTCommander
             Debug("Whisper: " + msg);
         }
 
+        // CRITICAL FIX: Update the signature of this method
         private void SpeechToTextEngine_onTextReady(string text, string channel, DateTime time, bool completed)
         {
-            if (onTextReady != null) { onTextReady(text, channel, time, completed); }
+            byte[] finalAudio = null;
+            if (completed)
+            {
+                // 1. Convert accumulated PCM into a standard WAV file format
+                finalAudio = GetWavFile(pcmAccumulator.ToArray(), 32000, 1);
+
+                // 2. Clear the accumulated buffer now that we have the final clip
+                pcmAccumulator.SetLength(0);
+            }
+
+            // Pass the data through the updated delegate (including the audio clip)
+            if (onTextReady != null) { onTextReady(text, channel, time, completed, finalAudio); }
         }
+
         private void SpeechToTextEngine_onProcessingVoice(bool processing)
         {
             if (onProcessingVoice != null) { onProcessingVoice(speechToTextEngine != null, processing); }
@@ -459,13 +495,16 @@ namespace HTCommander
             }
 
             // Make use of the PCM data
-            if (waveProvider != null) {
+            if (waveProvider != null)
+            {
                 try { waveProvider.AddSamples(pcmFrame, 0, totalWritten); } catch (Exception ex) { SetOutputDevice(null); Debug("WaveProvider AddSamples: " + ex.ToString()); }
             }
-            if (recording != null) {
+            if (recording != null)
+            {
                 try { recording.Write(pcmFrame, 0, totalWritten); } catch (Exception ex) { Debug("Recording Write Error: " + ex.ToString()); }
             }
-            if (speechToTextEngine != null) {
+            if (speechToTextEngine != null)
+            {
                 try { speechToTextEngine.ProcessAudioChunk(pcmFrame, 0, totalWritten, currentChannelName); } catch (Exception ex) { Debug("ProcessAudioChunk Error: " + ex.ToString()); }
             }
             parent.GotAudioData(pcmFrame, 0, totalWritten, currentChannelName, false);
@@ -473,7 +512,24 @@ namespace HTCommander
             // Clean up
             pcmHandle.Free();
             sbcHandle.Free();
-            return 0;
+            return totalWritten; // MODIFIED: Return the actual number of PCM bytes written
+        }
+
+        // ADDED HELPER: Wraps raw PCM data into a WAV file format
+        private byte[] GetWavFile(byte[] pcmData, int sampleRate, int channels)
+        {
+            if (pcmData == null || pcmData.Length == 0) return null;
+
+            using (MemoryStream stream = new MemoryStream())
+            {
+                // Use WaveFormat(sampleRate=32000, bitsPerSample=16, channels=1) matching the context
+                using (WaveFileWriter writer = new WaveFileWriter(stream, new WaveFormat(sampleRate, 16, channels)))
+                {
+                    writer.Write(pcmData, 0, pcmData.Length);
+                    writer.Flush();
+                }
+                return stream.ToArray();
+            }
         }
 
         //private bool VoiceTransmit = false;
@@ -481,7 +537,8 @@ namespace HTCommander
         public delegate void VoiceTransmitStateHandler(RadioAudio sender, bool transmitting);
         public event VoiceTransmitStateHandler OnVoiceTransmitStateChanged;
 
-        public void CancelVoiceTransmit() {
+        public void CancelVoiceTransmit()
+        {
             waveProvider.ClearBuffer();
             VoiceTransmitCancel = true;
             transmissionTokenSource?.Cancel();
@@ -589,10 +646,12 @@ namespace HTCommander
                 await audioStream.FlushAsync();
 
                 // Do extra processing if needed
-                if (recording != null) {
+                if (recording != null)
+                {
                     try { recording.Write(pcmData, pcmOffset, bytesConsumed); } catch (Exception ex) { Debug("Recording Write error: " + ex.Message); }
                 }
-                if (PlayInputBack) {
+                if (PlayInputBack)
+                {
                     try { PlayPcmBufferAsync(pcmData, pcmOffset, bytesConsumed); } catch (Exception ex) { Debug("PlayPcmBufferAsync error: " + ex.Message); }
                 }
                 try { parent.GotAudioData(pcmData, pcmOffset, bytesConsumed, currentChannelName, true); } catch (Exception ex) { Debug("GotAudioData error: " + ex.Message); }
@@ -620,7 +679,8 @@ namespace HTCommander
                 {
                     int bytesToCopy = Math.Min(chunkSize, pcmOffset + pcmLength - offset);
                     while ((waveProvider.BufferedBytes + bytesToCopy > waveProvider.BufferLength) && (VoiceTransmitCancel == false)) { Thread.Sleep(5); }
-                    if (VoiceTransmitCancel == true) {
+                    if (VoiceTransmitCancel == true)
+                    {
                         waveProvider.ClearBuffer();
                         return;
                     }

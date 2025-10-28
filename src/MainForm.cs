@@ -5,7 +5,7 @@ Licensed under the Apache License, Version 2.0 (the "License");
 you may not use this file except in compliance with the License.
 You may obtain a copy of the License at
 
-   http://www.apache.org/licenses/LICENSE-2.0
+  http://www.apache.org/licenses/LICENSE-2.0
 
 Unless required by applicable law or agreed to in writing, software
 distributed under the License is distributed on an "AS IS" BASIS,
@@ -73,6 +73,7 @@ namespace HTCommander
         public bool previewMode = false;
         public CompatibleDevice[] devices = null;
         public bool bluetoothEnabled = false;
+        public string ConnectedRadioMac = null;
         public int aprsChannel = -1;
         public bool showAllChannels = false;
         public List<StationInfoClass> stations = new List<StationInfoClass>();
@@ -118,6 +119,10 @@ namespace HTCommander
         public DatabaseSettingsForm databaseSettingsForm = null;
         private string sqlConnectionString = null;
         private bool databaseEnabled = false;
+
+        // COMMAND POLLING FIELDS 
+        private System.Windows.Forms.Timer commandPollTimer;
+        private bool isPollingCommands = false;
 
         // Mailboxes
         public int SelectedMailbox = 0;
@@ -202,6 +207,10 @@ namespace HTCommander
             return msgId;
         }
 
+        // ----------------------------------------------------------------------------------
+        // Database Initialization and Command Polling Logic
+        // ----------------------------------------------------------------------------------
+
         private void InitializeDatabase()
         {
             if (string.IsNullOrEmpty(sqlConnectionString)) return;
@@ -212,77 +221,113 @@ namespace HTCommander
                 {
                     conn.Open();
 
+                    // Create Radios table
+                    var createRadios = @"
+                        IF NOT EXISTS (SELECT * FROM sys.tables WHERE name = 'Radios')
+                        CREATE TABLE Radios (
+                          MACAddress NVARCHAR(50) PRIMARY KEY,
+                          Nickname NVARCHAR(100)
+                        )";
+
                     // Create RadioStatus table
                     var createRadioStatus = @"
-                IF NOT EXISTS (SELECT * FROM sys.tables WHERE name = 'RadioStatus')
-                CREATE TABLE RadioStatus (
-                    Id BIGINT IDENTITY(1,1) PRIMARY KEY,
-                    Timestamp DATETIME2 NOT NULL DEFAULT GETDATE(),
-                    State NVARCHAR(50),
-                    Connected BIT,
-                    RSSI INT,
-                    Battery INT,
-                    IsInRx BIT,
-                    IsInTx BIT,
-                    ChannelA INT,
-                    ChannelB INT,
-                    DualWatch BIT,
-                    Scan BIT,
-                    CurrentRegion INT,
-                    CurrentChannelId INT
-                )";
+                        IF NOT EXISTS (SELECT * FROM sys.tables WHERE name = 'RadioStatus')
+                        CREATE TABLE RadioStatus (
+                          Id BIGINT IDENTITY(1,1) PRIMARY KEY,
+                          Timestamp DATETIME2 NOT NULL DEFAULT GETDATE(),
+                          RadioMAC NVARCHAR(50),
+                          State NVARCHAR(50),
+                          Connected BIT,
+                          RSSI INT,
+                          Battery INT,
+                          IsInRx BIT,
+                          IsInTx BIT,
+                          ChannelA INT,
+                          ChannelB INT,
+                          DualWatch BIT,
+                          Scan BIT,
+                          CurrentRegion INT,
+                        CurrentChannelId INT
+                        )";
 
                     // Create Channels table
                     var createChannels = @"
-                IF NOT EXISTS (SELECT * FROM sys.tables WHERE name = 'Channels')
-                CREATE TABLE Channels (
-                    Id INT PRIMARY KEY,
-                    Name NVARCHAR(100),
-                    RxFreq BIGINT,
-                    TxFreq BIGINT,
-                    RxFreqMhz NVARCHAR(20),
-                    TxFreqMhz NVARCHAR(20),
-                    LastUpdated DATETIME2 NOT NULL DEFAULT GETDATE()
-                )";
+                        IF NOT EXISTS (SELECT * FROM sys.tables WHERE name = 'Channels')
+                        CREATE TABLE Channels (
+                          Id INT PRIMARY KEY,
+                          RadioMAC NVARCHAR(50),
+                          Name NVARCHAR(100),
+                          RxFreq BIGINT,
+                          TxFreq BIGINT,
+                          RxFreqMhz NVARCHAR(20),
+                          TxFreqMhz NVARCHAR(20),
+                          LastUpdated DATETIME2 NOT NULL DEFAULT GETDATE()
+                        )";
 
                     // Create VoiceMessages table
                     var createVoiceMessages = @"
-                IF NOT EXISTS (SELECT * FROM sys.tables WHERE name = 'VoiceMessages')
-                CREATE TABLE VoiceMessages (
-                    Id BIGINT IDENTITY(1,1) PRIMARY KEY,
-                    Timestamp DATETIME2 NOT NULL,
-                    Text NVARCHAR(MAX),
-                    Channel NVARCHAR(100),
-                    Completed BIT,
-                    Outgoing BIT
-                )";
+                        IF NOT EXISTS (SELECT * FROM sys.tables WHERE name = 'VoiceMessages')
+                        CREATE TABLE VoiceMessages (
+                          Id BIGINT IDENTITY(1,1) PRIMARY KEY,
+                          RadioMAC NVARCHAR(50),
+                          Timestamp DATETIME2 NOT NULL,
+                          Text NVARCHAR(MAX),
+                          AudioClip VARBINARY(MAX) NULL,
+                          Channel NVARCHAR(100),
+                          Completed BIT,
+                          Outgoing BIT
+                        )";
 
                     // Create GpsPositions table
                     var createGpsPositions = @"
-                IF NOT EXISTS (SELECT * FROM sys.tables WHERE name = 'GpsPositions')
-                CREATE TABLE GpsPositions (
-                    Id BIGINT IDENTITY(1,1) PRIMARY KEY,
-                    Timestamp DATETIME2 NOT NULL,
-                    Latitude FLOAT,
-                    Longitude FLOAT,
-                    Altitude FLOAT,
-                    Speed FLOAT,
-                    Locked BIT
-                )";
+                        IF NOT EXISTS (SELECT * FROM sys.tables WHERE name = 'GpsPositions')
+                        CREATE TABLE GpsPositions (
+                          Id BIGINT IDENTITY(1,1) PRIMARY KEY,
+                          RadioMAC NVARCHAR(50),
+                          Timestamp DATETIME2 NOT NULL,
+                          Latitude FLOAT,
+                          Longitude FLOAT,
+                          Altitude FLOAT,
+                          Speed FLOAT,
+                          Locked BIT
+                        )";
 
                     // Create AprsMessages table
                     var createAprsMessages = @"
-                IF NOT EXISTS (SELECT * FROM sys.tables WHERE name = 'AprsMessages')
-                CREATE TABLE AprsMessages (
-                    Id BIGINT IDENTITY(1,1) PRIMARY KEY,
-                    Timestamp DATETIME2 NOT NULL,
-                    FromCallsign NVARCHAR(50),
-                    ToCallsign NVARCHAR(50),
-                    MessageText NVARCHAR(MAX),
-                    MessageId NVARCHAR(10),
-                    Outgoing BIT,
-                    AuthState INT
-                )";
+                        IF NOT EXISTS (SELECT * FROM sys.tables WHERE name = 'AprsMessages')
+                        CREATE TABLE AprsMessages (
+                          Id BIGINT IDENTITY(1,1) PRIMARY KEY,
+                          RadioMAC NVARCHAR(50),
+                          Timestamp DATETIME2 NOT NULL,
+                          FromCallsign NVARCHAR(50),
+                          ToCallsign NVARCHAR(50),
+                          MessageText NVARCHAR(MAX),
+                          MessageId NVARCHAR(10),
+                          Outgoing BIT,
+                          AuthState INT
+                        )";
+
+                    // Create RadioCommands table (NEW)
+                    var createRadioCommands = @"
+                        IF NOT EXISTS (SELECT * FROM sys.tables WHERE name = 'RadioCommands')
+                        CREATE TABLE RadioCommands (
+                          Id BIGINT IDENTITY(1,1) PRIMARY KEY,
+                          RadioMAC NVARCHAR(50),
+                          Timestamp DATETIME2 NOT NULL DEFAULT GETDATE(),
+                          Command NVARCHAR(50) NOT NULL,
+                          Parameters NVARCHAR(MAX),
+                          Executed BIT DEFAULT 0,
+                          ExecutedAt DATETIME2 NULL,
+                          Success BIT NULL,
+                          Result NVARCHAR(MAX) NULL
+                        )";
+
+                    // ----------------------------------------------------------------
+                    // 2. Execute SQL commands
+                    // ----------------------------------------------------------------
+
+                    using (var cmd = new SqlCommand(createRadios, conn))
+                        cmd.ExecuteNonQuery();
 
                     using (var cmd = new SqlCommand(createRadioStatus, conn))
                         cmd.ExecuteNonQuery();
@@ -299,6 +344,9 @@ namespace HTCommander
                     using (var cmd = new SqlCommand(createAprsMessages, conn))
                         cmd.ExecuteNonQuery();
 
+                    using (var cmd = new SqlCommand(createRadioCommands, conn))
+                        cmd.ExecuteNonQuery();
+
                     DebugTrace("Database initialized successfully");
                 }
             }
@@ -308,9 +356,232 @@ namespace HTCommander
             }
         }
 
-        /// <summary>
-        /// Web interface: Send voice command
-        /// </summary>
+        public void RefreshDatabaseSettings()
+        {
+            // Stop existing poller if running
+            if (commandPollTimer != null)
+            {
+                commandPollTimer.Stop();
+                commandPollTimer.Dispose();
+                commandPollTimer = null;
+                isPollingCommands = false; // Reset flag too
+            }
+
+            // Re-read settings saved by the DatabaseSettingsForm
+            databaseEnabled = (registry.ReadInt("DatabaseEnabled", 0) != 0);
+            sqlConnectionString = registry.ReadString("DatabaseConnectionString", "");
+
+            if (databaseEnabled && !string.IsNullOrEmpty(sqlConnectionString))
+            {
+                // If enabled, initialize (which also creates tables if they don't exist)
+                InitializeDatabase();
+
+                // START COMMAND POLLING TIMER
+                if (radio.State == RadioState.Connected) // Only start timer if radio is connected
+                {
+                    commandPollTimer = new System.Windows.Forms.Timer();
+                    commandPollTimer.Interval = 5000; // Poll every 5 seconds
+                    commandPollTimer.Tick += CommandPollTimer_Tick;
+                    commandPollTimer.Start();
+                    DebugTrace("Remote command monitoring activated.");
+                }
+                else
+                {
+                    DebugTrace("Database configured, but Remote command monitoring deferred until radio connection.");
+                }
+            }
+            else
+            {
+                // If disabled, ensure logging is completely turned off
+                sqlConnectionString = null;
+                DebugTrace("Database logging disabled.");
+            }
+        }
+
+        private void CommandPollTimer_Tick(object sender, EventArgs e)
+        {
+            // Only poll if the database is enabled and we are not already polling
+            // Check radio status inside RefreshDatabaseSettings where we decide if the timer runs, 
+            // but the radio state check here ensures we don't spam the DB if the radio suddenly disconnects.
+            if (!databaseEnabled || isPollingCommands || radio.State != RadioState.Connected) return;
+
+            // Execute the polling logic asynchronously
+            Task.Run(() => PollAndExecuteCommands());
+        }
+
+        private async Task PollAndExecuteCommands()
+        {
+            if (string.IsNullOrEmpty(sqlConnectionString)) return;
+
+            // Use a semaphore or flag to ensure only one thread polls at a time
+            isPollingCommands = true;
+            try
+            {
+                using (var conn = new SqlConnection(sqlConnectionString))
+                {
+                    await conn.OpenAsync();
+
+                    var selectSql = @"
+                        SELECT TOP 10 Id, Command, Parameters 
+                        FROM RadioCommands 
+                        WHERE Executed = 0 
+                        ORDER BY Timestamp ASC";
+
+                    using (var cmd = new SqlCommand(selectSql, conn))
+                    using (var reader = await cmd.ExecuteReaderAsync())
+                    {
+                        while (await reader.ReadAsync())
+                        {
+                            long commandId = reader.GetInt64(0);
+                            string command = reader.GetString(1);
+                            string parameters = reader.IsDBNull(2) ? null : reader.GetString(2);
+
+                            // Execute the command (this function will handle UI thread invocation)
+                            await HandleRemoteCommand(commandId, command, parameters);
+                        }
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                DebugTrace($"Error polling remote commands: {ex.Message}");
+            }
+            finally
+            {
+                isPollingCommands = false;
+            }
+        }
+
+        private async Task HandleRemoteCommand(long commandId, string command, string parametersJson)
+        {
+            DebugTrace($"Received remote command: {command} (ID: {commandId})");
+            bool success = false;
+            object result = null;
+
+            try
+            {
+                var parameters = string.IsNullOrEmpty(parametersJson)
+                    ? new Dictionary<string, object>()
+                    : JsonConvert.DeserializeObject<Dictionary<string, object>>(parametersJson);
+
+                // Execute the radio action on the main UI thread
+                await Task.Run(() => this.Invoke(new Action(() =>
+                {
+                    success = ExecuteRadioAction(command, parameters, out result);
+                })));
+
+                DebugTrace($"Command {command} executed. Success: {success}");
+            }
+            catch (Exception ex)
+            {
+                DebugTrace($"Error executing remote command {command}: {ex.Message}");
+                success = false;
+                result = ex.Message;
+            }
+            finally
+            {
+                // Mark the command as executed in the database
+                await MarkCommandExecuted(commandId, success, result);
+            }
+        }
+
+        private bool ExecuteRadioAction(string command, Dictionary<string, object> parameters, out object result)
+        {
+            result = null;
+
+            switch (command.ToUpperInvariant())
+            {
+                case "DISCONNECT":
+                    radio.Disconnect();
+                    result = "Radio disconnected.";
+                    return true;
+
+                case "CONNECT":
+                    if (parameters.TryGetValue("mac", out object macObj) && macObj is string mac)
+                    {
+                        // Note: To use this command, the external system must know the MAC of the radio.
+                        radio.Connect(mac);
+                        result = $"Attempting connection to {mac}.";
+                        return true;
+                    }
+                    result = "Missing or invalid 'mac' parameter for CONNECT. Cannot connect without MAC address.";
+                    return false;
+
+                case "SET_CHANNEL_A":
+                    // Uses JSON long/int parsing. Ensure external systems pass numerical types.
+                    if (parameters.TryGetValue("channelId", out object idObj) && idObj is long id)
+                    {
+                        ChangeChannelA((int)id);
+                        result = $"Set Channel A to ID {id}.";
+                        return true;
+                    }
+                    result = "Missing or invalid 'channelId' parameter for SET_CHANNEL_A.";
+                    return false;
+
+                case "SPEAK":
+                    if (parameters.TryGetValue("text", out object textObj) && textObj is string text)
+                    {
+                        // Uses existing UI logic for consistency (confirms channel, logs locally)
+                        this.speakTextBox.Text = text;
+                        this.speakButton_Click(null, null);
+                        result = $"Queued speech transmission: {text}";
+                        return true;
+                    }
+                    result = "Missing 'text' parameter for SPEAK.";
+                    return false;
+
+                case "SET_REGION":
+                    if (parameters.TryGetValue("regionId", out object regionObj) && regionObj is long region)
+                    {
+                        radio.SetRegion((int)region);
+                        result = $"Set region to {region}.";
+                        return true;
+                    }
+                    result = "Missing or invalid 'regionId' parameter for SET_REGION.";
+                    return false;
+
+                default:
+                    result = $"Unknown command: {command}";
+                    return false;
+            }
+        }
+
+        private async Task MarkCommandExecuted(long commandId, bool success, object result)
+        {
+            if (string.IsNullOrEmpty(sqlConnectionString)) return;
+
+            try
+            {
+                using (var conn = new SqlConnection(sqlConnectionString))
+                {
+                    await conn.OpenAsync();
+                    var updateSql = @"
+                        UPDATE RadioCommands 
+                        SET Executed = 1, 
+                            ExecutedAt = GETDATE(),
+                            Success = @Success,
+                            Result = @Result
+                        WHERE Id = @Id";
+
+                    using (var cmd = new SqlCommand(updateSql, conn))
+                    {
+                        cmd.Parameters.AddWithValue("@Id", commandId);
+                        cmd.Parameters.AddWithValue("@Success", success);
+                        cmd.Parameters.AddWithValue("@Result", result?.ToString() ?? (object)DBNull.Value);
+                        await cmd.ExecuteNonQueryAsync();
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                DebugTrace($"Error updating command execution status for ID {commandId}: {ex.Message}");
+            }
+        }
+
+        // ----------------------------------------------------------------------------------
+        // End of Database/Polling Logic
+        // ----------------------------------------------------------------------------------
+
         public void WebSendVoiceCommand(string text)
         {
             if (this.InvokeRequired)
@@ -326,11 +597,11 @@ namespace HTCommander
             // Log outgoing voice to database
             if (databaseEnabled)
             {
-                Task.Run(() => LogVoiceMessageToDatabase(text, "Local", DateTime.Now, true, true));
+                Task.Run(() => LogVoiceMessageToDatabase(text, "Local", DateTime.Now, true, true, null));
             }
         }
 
-        // Update the existing BroadcastRadioStatus to send more detailed info
+        // Update the existing ConnectedRadioMac  to send more detailed info
         public void BroadcastRadioStatus()
         {
             if (webserver == null) return;
@@ -340,11 +611,14 @@ namespace HTCommander
             // If connected, add detailed status
             if (radio.State == RadioState.Connected && radio.HtStatus != null && radio.Settings != null)
             {
+                string radioNickname = devices?.FirstOrDefault(d => d.mac == this.ConnectedRadioMac)?.name;
                 statusData = new
                 {
                     type = "radio-status",
                     state = radio.State.ToString(),
                     connected = true,
+                    radioMAC = this.ConnectedRadioMac,
+                    radioNickname = radioNickname,
                     rssi = radio.HtStatus.rssi,
                     battery = radio.BatteryAsPercentage,
                     isInRx = radio.HtStatus.is_in_rx,
@@ -382,6 +656,77 @@ namespace HTCommander
             }
         }
 
+        private async Task<int> GetOrCreateRadioId(string macAddress, string nickname)
+        {
+            if (string.IsNullOrEmpty(sqlConnectionString) || string.IsNullOrEmpty(macAddress)) return 0; // Return 0 or appropriate default if data is missing
+
+            try
+            {
+                using (var conn = new SqlConnection(sqlConnectionString))
+                {
+                    await conn.OpenAsync();
+
+                    // 1. Try to find existing RadioId
+                    var selectSql = "SELECT Id FROM Radios WHERE MACAddress = @MACAddress";
+                    using (var selectCmd = new SqlCommand(selectSql, conn))
+                    {
+                        selectCmd.Parameters.AddWithValue("@MACAddress", macAddress);
+                        var result = await selectCmd.ExecuteScalarAsync();
+
+                        if (result != null)
+                        {
+                            return (int)result; // Radio found, return existing ID
+                        }
+                    }
+
+                    // 2. Radio not found, insert new record and retrieve new ID
+                    var insertSql = @"
+                INSERT INTO Radios (MACAddress, Nickname) 
+                VALUES (@MACAddress, @Nickname);
+                SELECT SCOPE_IDENTITY();"; // Get the newly created ID
+
+                    using (var insertCmd = new SqlCommand(insertSql, conn))
+                    {
+                        insertCmd.Parameters.AddWithValue("@MACAddress", macAddress);
+                        insertCmd.Parameters.AddWithValue("@Nickname", nickname ?? (object)DBNull.Value);
+
+                        var newId = await insertCmd.ExecuteScalarAsync();
+                        if (newId != null)
+                        {
+                            return Convert.ToInt32(newId);
+                        }
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                DebugTrace($"Error managing Radios table: {ex.Message}");
+            }
+            return 0; // Failed to get or create ID
+        }
+
+        private async Task EnsureRadioEntryExists(SqlConnection conn, string macAddress, string nickname)
+        {
+            if (string.IsNullOrEmpty(macAddress)) return;
+
+            // Use MERGE to insert the radio if it doesn't exist, or update the nickname if it changed
+            var mergeSql = @"
+                MERGE Radios AS target
+                USING (SELECT @MACAddress AS MAC, @Nickname AS Nick) AS source
+                ON (target.MACAddress = source.MAC)
+                WHEN MATCHED THEN 
+                    UPDATE SET Nickname = source.Nick
+                WHEN NOT MATCHED THEN
+                    INSERT (MACAddress, Nickname) VALUES (source.MAC, source.Nick);";
+
+            using (var cmd = new SqlCommand(mergeSql, conn))
+            {
+                cmd.Parameters.AddWithValue("@MACAddress", macAddress);
+                cmd.Parameters.AddWithValue("@Nickname", nickname ?? (object)DBNull.Value);
+                await cmd.ExecuteNonQueryAsync();
+            }
+        }
+
         private async Task LogRadioStatusToDatabase(object statusData)
         {
             if (string.IsNullOrEmpty(sqlConnectionString)) return;
@@ -393,16 +738,25 @@ namespace HTCommander
                     await conn.OpenAsync();
 
                     var data = JsonConvert.DeserializeObject<Dictionary<string, object>>(
-                        JsonConvert.SerializeObject(statusData));
+                    JsonConvert.SerializeObject(statusData));
+
+                    string macAddress = GetValue(data, "radioMAC") as string;
+                    string nickname = GetValue(data, "radioNickname") as string;
+
+                    if (!string.IsNullOrEmpty(macAddress))
+                    {
+                        await EnsureRadioEntryExists(conn, macAddress, nickname);
+                    }
 
                     var sql = @"
-                INSERT INTO RadioStatus (State, Connected, RSSI, Battery, IsInRx, IsInTx, 
-                                        ChannelA, ChannelB, DualWatch, Scan, CurrentRegion, CurrentChannelId)
-                VALUES (@State, @Connected, @RSSI, @Battery, @IsInRx, @IsInTx, 
-                        @ChannelA, @ChannelB, @DualWatch, @Scan, @CurrentRegion, @CurrentChannelId)";
+                        INSERT INTO RadioStatus (RadioMAC, State, Connected, RSSI, Battery, IsInRx, IsInTx, 
+                          ChannelA, ChannelB, DualWatch, Scan, CurrentRegion, CurrentChannelId)
+                          VALUES (@RadioMAC, @State, @Connected, @RSSI, @Battery, @IsInRx, @IsInTx, 
+                          @ChannelA, @ChannelB, @DualWatch, @Scan, @CurrentRegion, @CurrentChannelId)";
 
                     using (var cmd = new SqlCommand(sql, conn))
                     {
+                        cmd.Parameters.AddWithValue("@RadioMAC", GetValue(data, "radioMAC"));
                         cmd.Parameters.AddWithValue("@State", GetValue(data, "state"));
                         cmd.Parameters.AddWithValue("@Connected", GetValue(data, "connected"));
                         cmd.Parameters.AddWithValue("@RSSI", GetValue(data, "rssi"));
@@ -430,6 +784,9 @@ namespace HTCommander
         {
             if (string.IsNullOrEmpty(sqlConnectionString) || radio.Channels == null) return;
 
+            string macAddress = this.ConnectedRadioMac;
+            if (string.IsNullOrEmpty(macAddress)) return;
+
             try
             {
                 using (var conn = new SqlConnection(sqlConnectionString))
@@ -441,19 +798,20 @@ namespace HTCommander
                         if (channel == null) continue;
 
                         var sql = @"
-                    MERGE Channels AS target
-                    USING (SELECT @Id AS Id) AS source
-                    ON target.Id = source.Id
-                    WHEN MATCHED THEN
-                        UPDATE SET Name = @Name, RxFreq = @RxFreq, TxFreq = @TxFreq, 
-                                   RxFreqMhz = @RxFreqMhz, TxFreqMhz = @TxFreqMhz, LastUpdated = GETDATE()
-                    WHEN NOT MATCHED THEN
-                        INSERT (Id, Name, RxFreq, TxFreq, RxFreqMhz, TxFreqMhz)
-                        VALUES (@Id, @Name, @RxFreq, @TxFreq, @RxFreqMhz, @TxFreqMhz);";
+                            MERGE Channels AS target
+                            USING (SELECT @Id AS Id, @RadioMAC AS MAC) AS source
+                            ON target.Id = source.Id AND target.RadioMAC = source.MAC
+                            WHEN MATCHED THEN
+                            UPDATE SET Name = @Name, RxFreq = @RxFreq, TxFreq = @TxFreq, 
+                              RxFreqMhz = @RxFreqMhz, TxFreqMhz = @TxFreqMhz, LastUpdated = GETDATE()
+                            WHEN NOT MATCHED THEN
+                            INSERT (Id, RadioMAC, Name, RxFreq, TxFreq, RxFreqMhz, TxFreqMhz)
+                            VALUES (@Id, @RadioMAC, @Name, @RxFreq, @TxFreq, @RxFreqMhz, @TxFreqMhz);";
 
                         using (var cmd = new SqlCommand(sql, conn))
                         {
                             cmd.Parameters.AddWithValue("@Id", channel.channel_id);
+                            cmd.Parameters.AddWithValue("@RadioMAC", macAddress);
                             cmd.Parameters.AddWithValue("@Name", channel.name_str ?? (object)DBNull.Value);
                             cmd.Parameters.AddWithValue("@RxFreq", channel.rx_freq);
                             cmd.Parameters.AddWithValue("@TxFreq", channel.tx_freq);
@@ -473,9 +831,12 @@ namespace HTCommander
             }
         }
 
-        private async Task LogVoiceMessageToDatabase(string text, string channel, DateTime time, bool completed, bool outgoing)
+        private async Task LogVoiceMessageToDatabase(string text, string channel, DateTime time, bool completed, bool outgoing, byte[] audioClip = null)
         {
             if (string.IsNullOrEmpty(sqlConnectionString)) return;
+
+            string macAddress = this.ConnectedRadioMac;
+            if (string.IsNullOrEmpty(macAddress)) return;
 
             try
             {
@@ -484,13 +845,15 @@ namespace HTCommander
                     await conn.OpenAsync();
 
                     var sql = @"
-                INSERT INTO VoiceMessages (Timestamp, Text, Channel, Completed, Outgoing)
-                VALUES (@Timestamp, @Text, @Channel, @Completed, @Outgoing)";
+    INSERT INTO VoiceMessages (Timestamp, RadioMAC, Text, AudioClip, Channel, Completed, Outgoing)
+    VALUES (@Timestamp, @RadioMAC, @Text, @AudioClip, @Channel, @Completed, @Outgoing)";
 
                     using (var cmd = new SqlCommand(sql, conn))
                     {
                         cmd.Parameters.AddWithValue("@Timestamp", time);
+                        cmd.Parameters.AddWithValue("@RadioMAC", macAddress);
                         cmd.Parameters.AddWithValue("@Text", text ?? (object)DBNull.Value);
+                        cmd.Parameters.AddWithValue("@AudioClip", audioClip ?? (object)DBNull.Value);
                         cmd.Parameters.AddWithValue("@Channel", channel ?? (object)DBNull.Value);
                         cmd.Parameters.AddWithValue("@Completed", completed);
                         cmd.Parameters.AddWithValue("@Outgoing", outgoing);
@@ -509,6 +872,9 @@ namespace HTCommander
         {
             if (string.IsNullOrEmpty(sqlConnectionString) || radio.Position == null) return;
 
+            string macAddress = this.ConnectedRadioMac;
+            if (string.IsNullOrEmpty(macAddress)) return;
+
             try
             {
                 using (var conn = new SqlConnection(sqlConnectionString))
@@ -516,12 +882,13 @@ namespace HTCommander
                     await conn.OpenAsync();
 
                     var sql = @"
-                INSERT INTO GpsPositions (Timestamp, Latitude, Longitude, Altitude, Speed, Locked)
-                VALUES (@Timestamp, @Latitude, @Longitude, @Altitude, @Speed, @Locked)";
+                        INSERT INTO GpsPositions (Timestamp, RadioMAC, Latitude, Longitude, Altitude, Speed, Locked)
+                        VALUES (@Timestamp, @RadioMAC, @Latitude, @Longitude, @Altitude, @Speed, @Locked)";
 
                     using (var cmd = new SqlCommand(sql, conn))
                     {
                         cmd.Parameters.AddWithValue("@Timestamp", DateTime.Now);
+                        cmd.Parameters.AddWithValue("@RadioMAC", macAddress);
                         cmd.Parameters.AddWithValue("@Latitude", radio.Position.Latitude);
                         cmd.Parameters.AddWithValue("@Longitude", radio.Position.Longitude);
                         cmd.Parameters.AddWithValue("@Altitude", radio.Position.Altitude);
@@ -543,6 +910,9 @@ namespace HTCommander
         {
             if (string.IsNullOrEmpty(sqlConnectionString)) return;
 
+            string macAddress = this.ConnectedRadioMac;
+            if (string.IsNullOrEmpty(macAddress)) return;
+
             try
             {
                 using (var conn = new SqlConnection(sqlConnectionString))
@@ -550,12 +920,13 @@ namespace HTCommander
                     await conn.OpenAsync();
 
                     var sql = @"
-                INSERT INTO AprsMessages (Timestamp, FromCallsign, ToCallsign, MessageText, MessageId, Outgoing, AuthState)
-                VALUES (@Timestamp, @FromCallsign, @ToCallsign, @MessageText, @MessageId, @Outgoing, @AuthState)";
+                        INSERT INTO AprsMessages (Timestamp, RadioMAC, FromCallsign, ToCallsign, MessageText, MessageId, Outgoing, AuthState)
+                        VALUES (@Timestamp, @RadioMAC, @FromCallsign, @ToCallsign, @MessageText, @MessageId, @Outgoing, @AuthState)";
 
                     using (var cmd = new SqlCommand(sql, conn))
                     {
                         cmd.Parameters.AddWithValue("@Timestamp", DateTime.Now);
+                        cmd.Parameters.AddWithValue("@RadioMAC", macAddress);
                         cmd.Parameters.AddWithValue("@FromCallsign", fromCallsign ?? (object)DBNull.Value);
                         cmd.Parameters.AddWithValue("@ToCallsign", toCallsign ?? (object)DBNull.Value);
                         cmd.Parameters.AddWithValue("@MessageText", messageText ?? (object)DBNull.Value);
@@ -691,13 +1062,8 @@ namespace HTCommander
             radio.onRawCommand += Radio_onRawCommand;
             mainTabControl.SelectedTab = aprsTabPage;
 
-            // Setup the database if configured
-            databaseEnabled = (registry.ReadInt("DatabaseEnabled", 0) != 0);
-            sqlConnectionString = registry.ReadString("DatabaseConnectionString", "");
-            if (databaseEnabled && !string.IsNullOrEmpty(sqlConnectionString))
-            {
-                InitializeDatabase();
-            }
+            RefreshDatabaseSettings();
+
             // 
             // mapControl
             // 
@@ -1132,11 +1498,11 @@ namespace HTCommander
             voiceProcessingLabel.Visible = processing;
         }
 
-        private void Radio_onTextReady(string text, string channel, DateTime time, bool completed)
+        private void Radio_onTextReady(string text, string channel, DateTime time, bool completed, byte[] audioData)
         {
             if (this.InvokeRequired)
             {
-                this.BeginInvoke(new Radio.OnTextReadyHandler(Radio_onTextReady), text, channel, time, completed);
+                this.BeginInvoke(new Radio.OnTextReadyHandler(Radio_onTextReady), text, channel, time, completed, audioData);
                 return;
             }
 
@@ -1172,7 +1538,8 @@ namespace HTCommander
                 // Log to database
                 if (databaseEnabled && text != null)
                 {
-                    Task.Run(() => LogVoiceMessageToDatabase(text.Trim(), channel, time, completed, false));
+                    // Direction is incoming (false)
+                    Task.Run(() => LogVoiceMessageToDatabase(text.Trim(), channel, time, completed, false, audioData));
                 }
 
                 // If completed, append the text to the voice history file
@@ -1276,7 +1643,7 @@ namespace HTCommander
                         // Data was processed by YAPP, don't display as text
                         return;
                     }
-                    
+
                     string[] dataStrs = UTF8Encoding.UTF8.GetString(data).Replace("\r\n", "\r").Replace("\n", "\r").Split('\r');
                     for (int i = 0; i < dataStrs.Length; i++)
                     {
@@ -1620,6 +1987,13 @@ namespace HTCommander
                                 if ((radio.Info.vendor_id == 6) && (radio.Info.product_id == 260)) { radioImage = 0; } // BTECH UV-Pro
                                 if ((radio.Info.vendor_id == 1) && (radio.Info.product_id == 261)) { radioImage = 1; } // Vero VR-N75
                                 SetRadioImage(radioImage);
+
+                                // Start command polling if DB is enabled
+                                if (databaseEnabled && commandPollTimer != null)
+                                {
+                                    commandPollTimer.Start();
+                                    DebugTrace("Remote command monitoring resumed.");
+                                }
                                 break;
                             case Radio.RadioState.Disconnected:
                                 if (webserver != null) { webserver.BroadcastString("disconnected"); }
@@ -1630,6 +2004,7 @@ namespace HTCommander
                                 transmitBarPanel.Visible = false;
                                 rssiProgressBar.Visible = false;
                                 ActiveLockToStation(null);
+                                this.ConnectedRadioMac = null;
                                 if (channelControls != null)
                                 {
                                     for (int i = 0; i < channelControls.Length; i++) { if (channelControls[i] != null) { channelControls[i].Dispose(); channelControls[i] = null; } }
@@ -1648,6 +2023,15 @@ namespace HTCommander
                                 foreach (GMapMarker m in mapMarkersOverlay.Markers) { if (m.ToolTipText == "Self") { selfMarker = m; } }
                                 if (selfMarker != null) { mapMarkersOverlay.Markers.Remove(selfMarker); }
                                 centerToGpsButton.Enabled = centerToGPSToolStripMenuItem.Enabled = false;
+
+                                // === STOP COMMAND POLLING TIMER ===
+                                if (commandPollTimer != null)
+                                {
+                                    commandPollTimer.Stop();
+                                    DebugTrace("Remote command monitoring paused (radio disconnected).");
+                                }
+                                // ==================================
+
                                 break;
                             case Radio.RadioState.Connecting:
                                 if (webserver != null) { webserver.BroadcastString("connecting"); }
@@ -1990,11 +2374,13 @@ namespace HTCommander
 
         public void connectToolStripMenuItem_Click(object sender, EventArgs e)
         {
+            string macToConnect = null; // Introduce a local variable to hold the selected MAC
+
             if (devices == null || devices.Length == 0) return;
             if (devices.Length == 1)
             {
                 // Connect to the only device found
-                radio.Connect(devices[0].mac);
+                macToConnect = devices[0].mac; // Capture MAC here
             }
             else
             {
@@ -2002,9 +2388,15 @@ namespace HTCommander
                 RadioSelectorForm selectorForm = new RadioSelectorForm(this);
                 if (selectorForm.ShowDialog(this) == DialogResult.OK)
                 {
-                    radio.Connect(selectorForm.SelectedMac);
+                    macToConnect = selectorForm.SelectedMac; // Capture MAC here
                     launchAnotherInstanceToolStripMenuItem.Visible = true;
                 }
+            }
+
+            if (macToConnect != null)
+            {
+                radio.Connect(macToConnect);
+                this.ConnectedRadioMac = macToConnect; // <--- STORE THE MAC
             }
         }
 
@@ -2639,7 +3031,7 @@ namespace HTCommander
                     AddMapMarker(packet.addresses[1].CallSignWithId, aprsPacket.Position.CoordinateSet.Latitude.Value, aprsPacket.Position.CoordinateSet.Longitude.Value, packet.time);
                 }
             }
-            
+
             if (databaseEnabled && aprsPacket != null && aprsPacket.DataType == PacketDataType.Message)
             {
                 string fromCallsign = sender ? (callsign + "-" + stationId) : SenderCallsign;
@@ -2707,7 +3099,7 @@ namespace HTCommander
                     // APRS format
                     if (aprsChannel < 0) return;
                     int msgId = GetNextAprsMessageId();
-                    AX25Packet packet = new AX25Packet(GetTransmitAprsRoute(), ":SMS      :@" + aprsSmsForm.PhoneNumber + " " + aprsSmsForm.Message + "{" + msgId, DateTime.Now);
+                    AX25Packet packet = new AX25Packet(GetTransmitAprsRoute(), ":SMS   :@" + aprsSmsForm.PhoneNumber + " " + aprsSmsForm.Message + "{" + msgId, DateTime.Now);
                     packet.messageId = msgId;
                     packet.time = DateTime.Now;
 
@@ -2725,7 +3117,7 @@ namespace HTCommander
                     // APRS format
                     if (aprsChannel < 0) return;
                     int msgId = GetNextAprsMessageId();
-                    AX25Packet packet = new AX25Packet(GetTransmitAprsRoute(), ":WXBOT    :" + aprsWeatherForm.GetAprsMessage() + "{" + msgId, DateTime.Now);
+                    AX25Packet packet = new AX25Packet(GetTransmitAprsRoute(), ":WXBOT  :" + aprsWeatherForm.GetAprsMessage() + "{" + msgId, DateTime.Now);
                     packet.messageId = msgId;
                     packet.time = DateTime.Now;
 
@@ -3139,20 +3531,20 @@ namespace HTCommander
             aprsContextMenuStrip.Show(aprsMenuPictureBox, e.Location);
         }
 
-private void showAllMessagesToolStripMenuItem_CheckStateChanged(object sender, EventArgs e)
-{
-    registry.WriteInt("aprsViewAll", showAllMessagesToolStripMenuItem.Checked ? 1 : 0);
-    
-    // Add null check before accessing aprsChatControl
-    if (aprsChatControl != null && aprsChatControl.Messages != null)
-    {
-        foreach (ChatMessage n in aprsChatControl.Messages)
+        private void showAllMessagesToolStripMenuItem_CheckStateChanged(object sender, EventArgs e)
         {
-            n.Visible = showAllMessagesToolStripMenuItem.Checked || (n.MessageType == PacketDataType.Message);
+            registry.WriteInt("aprsViewAll", showAllMessagesToolStripMenuItem.Checked ? 1 : 0);
+
+            // Add null check before accessing aprsChatControl
+            if (aprsChatControl != null && aprsChatControl.Messages != null)
+            {
+                foreach (ChatMessage n in aprsChatControl.Messages)
+                {
+                    n.Visible = showAllMessagesToolStripMenuItem.Checked || (n.MessageType == PacketDataType.Message);
+                }
+                aprsChatControl.UpdateMessages(true);
+            }
         }
-        aprsChatControl.UpdateMessages(true);
-    }
-}
 
         private void aprsChatControl_MouseClick(object sender, MouseEventArgs e)
         {
@@ -3405,7 +3797,7 @@ private void showAllMessagesToolStripMenuItem_CheckStateChanged(object sender, E
                     sb.Clear();
                     AX25Address addr = packet.addresses[i];
                     sb.Append(addr.CallSignWithId);
-                    sb.Append("  ");
+                    sb.Append(" ");
                     sb.Append((addr.CRBit1) ? "X" : "-");
                     sb.Append((addr.CRBit2) ? "X" : "-");
                     sb.Append((addr.CRBit3) ? "X" : "-");
@@ -3504,7 +3896,7 @@ private void showAllMessagesToolStripMenuItem_CheckStateChanged(object sender, E
             DebugTrace("List of devices:");
             foreach (string deviceName in deviceNames)
             {
-                DebugTrace("  " + deviceName);
+                DebugTrace(" " + deviceName);
             }
         }
 
@@ -3920,10 +4312,10 @@ private void showAllMessagesToolStripMenuItem_CheckStateChanged(object sender, E
                     if ((activeStationLock != null) && activeStationLock.WaitForConnection && (activeStationLock.StationType == StationInfoClass.StationTypes.Terminal)) { AppendTerminalString(false, null, null, "Stopped."); }
                     activeStationLock = null;
                     activeChannelIdLock = -1;
-                    
+
                     // Reset YAPP state when disconnecting
                     yappTransfer?.Reset();
-                    
+
                     UpdateInfo();
                     UpdateRadioDisplay();
                     return true;
@@ -3970,7 +4362,7 @@ private void showAllMessagesToolStripMenuItem_CheckStateChanged(object sender, E
                 addresses.Add(AX25Address.GetAddress(station.Callsign));
                 addresses.Add(AX25Address.GetAddress(session.SessionCallsign, session.SessionStationId));
                 session.Connect(addresses);
-                
+
                 // Start YAPP receive mode for terminal sessions
                 string downloadPath = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments), "HTCommander Downloads");
                 yappTransfer?.StartReceiveMode(downloadPath);
@@ -4360,7 +4752,7 @@ private void showAllMessagesToolStripMenuItem_CheckStateChanged(object sender, E
                 if (float.TryParse(powerStr.Substring(0, powerStr.Length - 1), NumberStyles.Any, CultureInfo.InvariantCulture, out float powerWatts))
                 {
                     if (powerWatts <= 1.0f) { r.tx_at_max_power = false; r.tx_at_med_power = false; } // Low Power
-                    else if (powerWatts <= 4.0f) { r.tx_at_max_power = false; r.tx_at_med_power = true; }  // Medium Power
+                    else if (powerWatts <= 4.0f) { r.tx_at_max_power = false; r.tx_at_med_power = true; } // Medium Power
                     else { r.tx_at_max_power = true; r.tx_at_med_power = false; } // High Power
                 }
             }
@@ -4402,8 +4794,8 @@ private void showAllMessagesToolStripMenuItem_CheckStateChanged(object sender, E
             if (rToneFreq.HasValue) rToneFreqValue = (int)Math.Round(rToneFreq.Value * 100);
             if (cToneFreq.HasValue) cToneFreqValue = (int)Math.Round(cToneFreq.Value * 100);
 
-            int? dtcsCode = Utils.TryParseInt(Utils.GetValue(parts, headers, "DtcsCode"));       // Used for TX DTCS
-            int? rxDtcsCode = Utils.TryParseInt(Utils.GetValue(parts, headers, "RxDtcsCode"));   // Used for RX DTCS
+            int? dtcsCode = Utils.TryParseInt(Utils.GetValue(parts, headers, "DtcsCode"));    // Used for TX DTCS
+            int? rxDtcsCode = Utils.TryParseInt(Utils.GetValue(parts, headers, "RxDtcsCode"));  // Used for RX DTCS
             string crossMode = Utils.GetValue(parts, headers, "CrossMode");
 
             if (toneMode.Equals("Tone", StringComparison.OrdinalIgnoreCase))
@@ -5030,6 +5422,14 @@ private void showAllMessagesToolStripMenuItem_CheckStateChanged(object sender, E
                     AprsFile.Close();
                     AprsFile = null;
                 }
+
+                // Dispose of the timer to ensure clean exit
+                if (commandPollTimer != null)
+                {
+                    commandPollTimer.Stop();
+                    commandPollTimer.Dispose();
+                    commandPollTimer = null;
+                }
             }
         }
 
@@ -5534,6 +5934,10 @@ private void showAllMessagesToolStripMenuItem_CheckStateChanged(object sender, E
                     if (speakButton.Text == "&Speak") { voiceEngine.Speak(speakTextBox.Text, voice); }
                     if (speakButton.Text == "&Morse") { voiceEngine.Morse(speakTextBox.Text); }
                     logSentVoice(DateTime.Now, radio.currentChannelName, speakTextBox.Text);
+                    if (databaseEnabled)
+                    {
+                        Task.Run(() => LogVoiceMessageToDatabase(speakTextBox.Text, radio.currentChannelName, DateTime.Now, true, true, null));
+                    }
                     speakTextBox.Clear();
                 }
             }
@@ -5544,6 +5948,11 @@ private void showAllMessagesToolStripMenuItem_CheckStateChanged(object sender, E
                 if (speakButton.Text == "&Speak") { voiceEngine.Speak(speakTextBox.Text, voice); }
                 if (speakButton.Text == "&Morse") { voiceEngine.Morse(speakTextBox.Text); }
                 logSentVoice(DateTime.Now, radio.currentChannelName, speakTextBox.Text);
+                if (databaseEnabled)
+                {
+                    Task.Run(() => LogVoiceMessageToDatabase(speakTextBox.Text, radio.currentChannelName, DateTime.Now, true, true, null));
+                }
+                speakTextBox.Clear();
                 speakTextBox.Clear();
             }
         }

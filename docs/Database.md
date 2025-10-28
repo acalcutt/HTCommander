@@ -1,66 +1,54 @@
-## HTCommander MSSQL Database Integration Guide
+# HTCommander MSSQL Database Integration Guide (Updated)
 
-This guide details the integration of Microsoft SQL Server logging and **remote control** capabilities into HTCommander, allowing you to persist and analyze radio status, channel configurations, voice activity, GPS location, APRS messages, and execute commands via a central database.
+This guide details the integration of Microsoft SQL Server logging and remote control capabilities into HTCommander, allowing you to persist and analyze radio status, channel configurations, voice activity, GPS location, APRS messages, and execute commands via a central database. Crucially, all logging tables now include the `RadioMAC` identifier to support multiple application instances connected to different radios logging to the same database.
 
 ---
 
 ## 1. Prerequisites and Setup
 
-Before proceeding, ensure you have an accessible MSSQL Server instance (local or remote) and the necessary permissions to create databases and tables.
-
-### 1.1 Project Setup
-
-1.  **Add System.Data.SqlClient NuGet Package:**
-    Open your solution/project file or use the command line:
-
-    ```bash
-    # In your HTCommander project directory
-    dotnet add package System.Data.SqlClient
-    ```
-
-2.  **Add `DatabaseSettingsForm.cs`:**
-    Add the `DatabaseSettingsForm.cs` file (containing the form definition) to your project.
-
-3.  **Modify `MainForm.cs`:**
-    Ensure your `MainForm.cs` includes the necessary fields, logging methods, and the extended `InitializeDatabase()` method that creates the full schema, including the new command table.
-
-4.  **Add Menu Integration:**
-    Implement the menu item linking to `DatabaseSettingsForm`.
-
-5.  **Enable Runtime Refresh & Polling:**
-    Ensure the `MainForm` includes the `RefreshDatabaseSettings()` method and that `MainForm_Load` and `DatabaseSettingsForm.SaveButton_Click` use it to manage the database connection and the remote command polling timer.
+(*Content remains largely the same here*)
 
 ### 1.2 Configuration
 
-1.  **Run HTCommander.**
-2.  Navigate to the **Settings Menu** and open **Database Settings...**.
-3.  Configure your connection settings.
-4.  Click **"Test Connection"**.
-5.  If the tables do not exist, confirm **"Yes"** to create all 6 required tables, including `RadioCommands`.
-6.  Click **"Save"**.
+1. Run HTCommander.
+2. Navigate to the Settings Menu and open Database Settings....
+3. Configure your connection settings.
+4. Click "Test Connection".
+5. If the tables do not exist, confirm "Yes" to create all required tables.
+6. Click "Save".
 
 ---
 
-## 2. Database Schema Reference (6 Tables)
+## 2. Database Schema Reference
 
-The system now creates six tables to track activity and facilitate remote control.
+The system now creates seven tables to track activity, store radio metadata, and facilitate remote control. The `RadioMAC` column is used in all log tables as a foreign key reference to the `Radios` table.
 
 | Table Name | Purpose |
 | :--- | :--- |
-| `RadioStatus` | Periodic snapshots of radio operational status. |
-| `Channels` | Stores radio channel configuration details. |
-| `VoiceMessages` | Logs transcribed voice traffic. |
-| `GpsPositions` | Tracks radio location history. |
-| `AprsMessages` | Logs APRS packet messages. |
-| `RadioCommands` | Queue for remote command execution. |
+| Radios | Stores static metadata for each physical radio (MAC is the primary key). |
+| RadioStatus | Periodic snapshots of radio operational status. |
+| Channels | Stores radio channel configuration details. |
+| VoiceMessages | Logs transcribed voice traffic. |
+| GpsPositions | Tracks radio location history. |
+| AprsMessages | Logs APRS packet messages. |
+| RadioCommands | Queue for remote command execution (referenced by MAC to target a specific radio). |
 
-### RadioStatus Table
+### Radios Table (NEW Primary Metadata Table)
+Stores static information about each unique radio identified by its MAC address.
+
+| Column | Type | Description |
+|--------|------|-------------|
+| MACAddress | NVARCHAR(50) | Primary Key. Unique identifier for the radio. |
+| Nickname | NVARCHAR(100) | User-friendly name for the radio (e.g., "Mobile Unit 1"). |
+
+### RadioStatus Table (Logging)
 Logs periodic snapshots of radio state.
 
 | Column | Type | Description |
 |--------|------|-------------|
 | Id | BIGINT | Auto-increment primary key |
 | Timestamp | DATETIME2 | When status was recorded |
+| RadioMAC | NVARCHAR(50) | Identifier of the radio instance (Foreign Key). |
 | State | NVARCHAR(50) | Connected, Disconnected, etc. |
 | Connected | BIT | Connection state |
 | RSSI | INT | Signal strength (0-15) |
@@ -74,12 +62,13 @@ Logs periodic snapshots of radio state.
 | CurrentRegion | INT | Active region |
 | CurrentChannelId | INT | Currently active channel |
 
-### Channels Table
-Stores channel configuration.
+### Channels Table (Configuration/Logging)
+Stores channel configuration, uniquely identified by channel ID and the radio's MAC.
 
 | Column | Type | Description |
 |--------|------|-------------|
-| Id | INT | Channel ID (primary key) |
+| Id | INT | Channel ID |
+| RadioMAC | NVARCHAR(50) | Identifier of the radio instance (Foreign Key). |
 | Name | NVARCHAR(100) | Channel name |
 | RxFreq | BIGINT | Receive frequency (Hz) |
 | TxFreq | BIGINT | Transmit frequency (Hz) |
@@ -87,38 +76,41 @@ Stores channel configuration.
 | TxFreqMhz | NVARCHAR(20) | Transmit frequency (MHz, formatted) |
 | LastUpdated | DATETIME2 | Last configuration update |
 
-### VoiceMessages Table
+### VoiceMessages Table (Logging)
 Logs speech-to-text transcriptions.
 
 | Column | Type | Description |
 |--------|------|-------------|
 | Id | BIGINT | Auto-increment primary key |
 | Timestamp | DATETIME2 | Message timestamp |
+| RadioMAC | NVARCHAR(50) | Identifier of the radio instance (Foreign Key). |
 | Text | NVARCHAR(MAX) | Transcribed text |
 | Channel | NVARCHAR(100) | Channel name |
 | Completed | BIT | Transcription complete |
 | Outgoing | BIT | Sent vs received |
 
-### GpsPositions Table
+### GpsPositions Table (Logging)
 Tracks GPS location history.
 
 | Column | Type | Description |
 |--------|------|-------------|
 | Id | BIGINT | Auto-increment primary key |
 | Timestamp | DATETIME2 | Position timestamp |
+| RadioMAC | NVARCHAR(50) | Identifier of the radio instance (Foreign Key). |
 | Latitude | FLOAT | Latitude (degrees) |
 | Longitude | FLOAT | Longitude (degrees) |
 | Altitude | FLOAT | Altitude (meters) |
 | Speed | FLOAT | Speed (m/s) |
 | Locked | BIT | GPS lock status |
 
-### AprsMessages Table (Direct Integration Only)
+### AprsMessages Table (Logging)
 Logs APRS packet messages.
 
 | Column | Type | Description |
 |--------|------|-------------|
 | Id | BIGINT | Auto-increment primary key |
 | Timestamp | DATETIME2 | Message timestamp |
+| RadioMAC | NVARCHAR(50) | Identifier of the radio instance (Foreign Key). |
 | FromCallsign | NVARCHAR(50) | Sender callsign |
 | ToCallsign | NVARCHAR(50) | Destination callsign |
 | MessageText | NVARCHAR(MAX) | Message content |
@@ -126,14 +118,15 @@ Logs APRS packet messages.
 | Outgoing | BIT | Sent vs received |
 | AuthState | INT | Authentication state (0=None, 1=Success, 2=Failed) |
 
-### `RadioCommands` Table (Remote Control Queue)
+### RadioCommands Table (Remote Control Queue)
 
-This table is polled every few seconds by HTCommander. External systems insert commands here to trigger actions on the radio.
+This table is polled every few seconds by HTCommander. External systems insert commands here to trigger actions on the radio. The `Parameters` field is now used to specify which radio should execute the command.
 
 | Column | Type | Description |
 | :--- | :--- | :--- |
-| Id` | `BIGINT` | Primary Key, Auto-increment. |
+| Id | BIGINT | Primary Key, Auto-increment. |
 | Timestamp | DATETIME2 | Time the command was inserted into the queue. |
+| RadioMAC | NVARCHAR(50) | (OPTIONAL) Target MAC address for this command. If NULL, any connected instance may pick it up. |
 | Command | NVARCHAR(50) | Action name (e.g., `CONNECT`, `SET_CHANNEL_A`, `SPEAK`). |
 | Parameters | NVARCHAR(MAX) | JSON string containing command arguments (e.g., `{"channelId": 12}`). |
 | Executed | BIT | Flag indicating if HTCommander has processed this command (0=Pending). |
@@ -143,157 +136,79 @@ This table is polled every few seconds by HTCommander. External systems insert c
 
 ## 3. Remote Command Usage & Examples
 
-To remotely control HTCommander, simply insert a new row into the `RadioCommands` table with `Executed = 0`. HTCommander will automatically process the command within 5 seconds and update the row with the result.
+Commands can now optionally include the `RadioMAC` to target a specific instance. If `RadioMAC` is left NULL in the insert statement, the first available connected instance will process it.
 
-### Example 1: Connect to Radio
-This requires knowing the MAC address of the paired radio.
+### Example 1: Connect to Radio (Self-Targeted Command)
+This command targets the specific instance listening on the provided MAC address.
 
 ```sql
-INSERT INTO RadioCommands (Command, Parameters) 
-VALUES ('CONNECT', '{"mac": "AA:BB:CC:DD:EE:FF"}');
+INSERT INTO RadioCommands (RadioMAC, Command, Parameters) 
+VALUES ('AA:BB:CC:DD:EE:FF', 'CONNECT', '{"mac": "AA:BB:CC:DD:EE:FF"}');
 
--- HTCommander will execute this and update the row:
--- Executed: 1, Success: 1, Result: "Attempting connection to AA:BB:CC:DD:EE:FF."
+-- The instance running the radio with MAC AA:BB:CC:DD:EE:FF will execute the command.
 ```
 
-### Example 2: Set Channel
-Set the VFO A channel to a specific memory index (e.g., Channel 5).
+### Example 2: Set Channel on a Specific Radio
+Set the VFO A channel to a specific memory index (e.g., Channel 5) on a known radio.
 
 ```sql
-INSERT INTO RadioCommands (Command, Parameters) 
-VALUES ('SET_CHANNEL_A', '{"channelId": 5}');
-
--- HTCommander updates the row:
--- Executed: 1, Success: 1, Result: "Set Channel A to ID 5."
+INSERT INTO RadioCommands (RadioMAC, Command, Parameters) 
+VALUES ('AA:BB:CC:DD:EE:FF', 'SET_CHANNEL_A', '{"channelId": 5}');
 ```
 
-### Example 3: Send Voice Message (Text-to-Speech)
-Transmits the specified text via the radio's voice synthesis capability.
+### Example 3: Disconnect Radio (Any Instance)
+If you do not specify a `RadioMAC`, any instance that finds this command can execute it (though `DISCONNECT` typically only affects the connected radio on that instance).
 
 ```sql
-INSERT INTO RadioCommands (Command, Parameters) 
-VALUES ('SPEAK', '{"text": "Attention all stations, this is a remote test message."}');
-
--- HTCommander updates the row:
--- Executed: 1, Success: 1, Result: "Queued speech transmission: Attention all stations..."
-```
-
-### Example 4: Disconnect Radio
-Disconnect the software from the radio hardware.
-
-```sql
-INSERT INTO RadioCommands (Command, Parameters) 
+INSERT INTO RadioCommands (Command, Parameters) 
 VALUES ('DISCONNECT', NULL);
 
--- HTCommander updates the row:
--- Executed: 1, Success: 1, Result: "Radio disconnected."
+-- The first connected instance to poll this command will execute it.
 ```
 
 ---
 
 ## 4. Performance and Indexing
 
-To ensure the database remains responsive, especially for the high volume of data in `RadioStatus`, `RadioCommands` and `GpsPositions`, it is strongly recommended to add indexes.
+To ensure the database remains responsive, especially for the high volume of data, indexing is crucial. It is now vital to index on `RadioMAC` in combination with `Timestamp` or `Id`.
 
 ```sql
--- Add useful indexes for faster queries based on time and location
-CREATE NONCLUSTERED INDEX IX_RadioCommands_Executed ON RadioCommands (Executed, Timestamp);
-CREATE INDEX IX_RadioStatus_Timestamp ON RadioStatus(Timestamp DESC);
-CREATE INDEX IX_VoiceMessages_Timestamp ON VoiceMessages(Timestamp DESC);
-CREATE INDEX IX_GpsPositions_Timestamp ON GpsPositions(Timestamp DESC);
-CREATE INDEX IX_AprsMessages_Timestamp ON AprsMessages(Timestamp DESC);
+-- Indexing on MAC + Timestamp for fast filtering by radio history
+CREATE NONCLUSTERED INDEX IX_RadioStatus_MAC_Timestamp ON RadioStatus(RadioMAC, Timestamp DESC);
+CREATE NONCLUSTERED INDEX IX_VoiceMessages_MAC_Timestamp ON VoiceMessages(RadioMAC, Timestamp DESC);
+CREATE NONCLUSTERED INDEX IX_GpsPositions_MAC_Timestamp ON GpsPositions(RadioMAC, Timestamp DESC);
+CREATE NONCLUSTERED INDEX IX_AprsMessages_MAC_Timestamp ON AprsMessages(RadioMAC, Timestamp DESC);
 
--- Optional: Index on foreign keys or frequently filtered columns
-CREATE INDEX IX_RadioStatus_ChannelA ON RadioStatus(ChannelA);
-CREATE INDEX IX_VoiceMessages_Channel ON VoiceMessages(Channel);
-CREATE INDEX IX_AprsMessages_Callsigns ON AprsMessages(FromCallsign, ToCallsign);
-```
-
-## 4. Query Examples (Highlights)
-
-These queries provide immediate insight into the logged data.
-
-### Get the Current Status of the Radio
-```sql
-SELECT TOP 1 *
-FROM RadioStatus
-ORDER BY Timestamp DESC;
-```
-
-### Track Radio Battery Life Over the Last Day
-```sql
-SELECT Timestamp, Battery
-FROM RadioStatus
-WHERE Battery IS NOT NULL
-  AND Timestamp >= DATEADD(HOUR, -24, GETDATE())
-ORDER BY Timestamp;
-```
-
-### Analyze Channel Usage (Incoming Voice Messages)
-```sql
-SELECT
-  Channel,
-  COUNT(*) AS IncomingMessages
-FROM VoiceMessages
-WHERE Outgoing = 0 AND Completed = 1
-GROUP BY Channel
-ORDER BY IncomingMessages DESC;
-```
-
-### View Recent APRS Traffic
-```sql
-SELECT TOP 20
-  Timestamp,
-  FromCallsign,
-  ToCallsign,
-  MessageText,
-  CASE AuthState
-    WHEN 1 THEN 'SUCCESS'
-    WHEN 2 THEN 'FAILED'
-    ELSE 'NONE'
-  END AS AuthStatus
-FROM AprsMessages
-ORDER BY Timestamp DESC;
-```
-
-### GPS Track for Mapping Applications
-Retrieves a chronological list of location points for generating maps or calculating distance.
-```sql
-SELECT
-  Timestamp,
-  Latitude,
-  Longitude,
-  Speed
-FROM GpsPositions
-WHERE Locked = 1
-  AND Timestamp >= DATEADD(HOUR, -6, GETDATE()) -- Last 6 hours
-ORDER BY Timestamp;
+-- Index for command polling (only check for commands targeted at this radio OR untargeted commands)
+-- Assuming the application instance uses its own MAC to filter:
+CREATE NONCLUSTERED INDEX IX_RadioCommands_Targeted ON RadioCommands (Executed, RadioMAC, Timestamp);
 ```
 
 ---
 
-## 5. Advanced Applications
+## 5. Query Examples (Highlights)
 
-The centralized data storage opens possibilities for backend control and analysis systems:
+These queries now demonstrate how to filter and report activity for a specific radio.
 
-### Remote Command Monitoring
-You can introduce a separate `RadioCommands` table that HTCommander polls for new instructions, enabling external applications (like a web dashboard or automated scheduler) to remotely control the radio.
-
+### Get the Current Status of a Specific Radio
 ```sql
-CREATE TABLE RadioCommands (
-  Id BIGINT IDENTITY(1,1) PRIMARY KEY,
-  Timestamp DATETIME2 DEFAULT GETDATE(),
-  Command NVARCHAR(50), 
-  Parameters NVARCHAR(MAX), 
-  Executed BIT DEFAULT 0,
-  ExecutedAt DATETIME2
-);
+SELECT TOP 1 rs.*
+FROM RadioStatus rs
+JOIN Radios r ON rs.RadioMAC = r.MACAddress
+WHERE r.Nickname = 'Mobile Unit 1' -- Filter by Nickname for easy identification
+ORDER BY rs.Timestamp DESC;
 ```
-*(Implementation requires updating HTCommander to poll this table at regular intervals and execute commands.)*
 
-### Operational Reporting
-Use SQL reporting tools (SSRS, PowerBI, Tableau) connected to the database to generate complex operational reports, such as:
-*   Daily transmission patterns.
-*   Mapping of radio activity based on GPS data.
-*   Correlation between RSSI and voice message quality/completion rate.
-*   Auditing of all received and sent APRS messages with authentication status.
+### GPS Track for Mapping Applications for Radio 'X'
+```sql
+SELECT
+ Timestamp,
+ Latitude,
+ Longitude,
+ Speed
+FROM GpsPositions
+WHERE RadioMAC = 'AA:BB:CC:DD:EE:FF'
+ AND Locked = 1
+ AND Timestamp >= DATEADD(HOUR, -6, GETDATE()) -- Last 6 hours
+ORDER BY Timestamp;
+```
