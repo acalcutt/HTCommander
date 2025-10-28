@@ -388,8 +388,11 @@ namespace HTCommander
             string connString = BuildConnectionString();
             parent.registry.WriteString("DatabaseConnectionString", connString);
 
+            // Refresh the database state immediately
+            parent.RefreshDatabaseSettings();
+
             MessageBox.Show(
-                "Settings saved successfully!\n\nPlease restart HTCommander for changes to take effect.",
+                "Settings saved successfully!",
                 "Settings Saved",
                 MessageBoxButtons.OK,
                 MessageBoxIcon.Information);
