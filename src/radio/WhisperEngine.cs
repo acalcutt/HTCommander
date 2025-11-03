@@ -5,7 +5,7 @@ Licensed under the Apache License, Version 2.0 (the "License");
 you may not use this file except in compliance with the License.
 You may obtain a copy of the License at
 
-   http://www.apache.org/licenses/LICENSE-2.0
+  http://www.apache.org/licenses/LICENSE-2.0
 
 Unless required by applicable law or agreed to in writing, software
 distributed under the License is distributed on an "AS IS" BASIS,
@@ -24,6 +24,8 @@ using System.Speech.AudioFormat;
 using System.Collections.Generic;
 using NAudio.Wave;
 using Whisper.net;
+using WebRtcVadSharp;
+using FftSharp;
 
 namespace HTCommander.radio // Use your original namespace
 {
@@ -115,6 +117,7 @@ namespace HTCommander.radio // Use your original namespace
         private byte[] audioBuffer = null;
         private int audioBufferLength = 0;
         private DateTime audioBufferTime = DateTime.MinValue;
+        private DateTime segmentStartTime = DateTime.MinValue;
         private string audioBufferChannel = null;
         private int audioTimeOffset = 0;
         private DateTime processingAudioBufferTime = DateTime.MinValue;
@@ -127,10 +130,22 @@ namespace HTCommander.radio // Use your original namespace
         private List<WhisperToken> Tokens = new List<WhisperToken>();
         private List<WhisperToken> NewTokens = new List<WhisperToken>();
 
+        private bool isNewSegment = true; // Track if this is a fresh segment
+
+        // VAD (Voice Activity Detection) fields
+        private WebRtcVad vad = null;
+        private bool wasRecentlySpeech = false;
+        private int silentFrameCount = 0;
+        private const int LEADING_SILENCE_THRESHOLD = 50; // Frames of silence before discarding at start
+        private const int TRAILING_SILENCE_THRESHOLD = 150; // INCREASED from 100 - wait longer before auto-finalizing
+
         public delegate void OnTextReadyHandler(string text, string channel, DateTime time, bool completed);
         public event OnTextReadyHandler onTextReady;
         public delegate void OnProcessingVoiceHandler(bool processing);
         public event OnProcessingVoiceHandler onProcessingVoice;
+
+        public delegate void OnNewSegmentHandler();
+        public event OnNewSegmentHandler onNewSegment;
 
         public delegate void DebugMessageEventHandler(string msg);
         public event DebugMessageEventHandler OnDebugMessage;
@@ -158,13 +173,26 @@ namespace HTCommander.radio // Use your original namespace
         // Constructor now takes the model path and expected input format
         public WhisperEngine(string modelPath, string language)
         {
+            // Initialize VAD
+            try
+            {
+                vad = new WebRtcVad();
+                vad.OperatingMode = OperatingMode.VeryAggressive; // Most aggressive filtering
+                Debug("VAD initialized successfully");
+            }
+            catch (Exception ex)
+            {
+                Debug($"VAD initialization failed: {ex.Message}. Continuing without VAD.");
+                vad = null;
+            }
+
             Task.Run(() =>
             {
                 try
                 {
                     // Basic validation
                     if (string.IsNullOrWhiteSpace(modelPath)) throw new ArgumentNullException(nameof(modelPath));
-                    if (!File.Exists(modelPath)) throw new FileNotFoundException($"Whisper model file not found: {modelPath}", modelPath);
+                    if (!File.Exists(modelPath)) throw new FileNotFoundException($"Whisper model file not found: ", modelPath);
 
                     // --- Factory and Processor Initialization ---
                     WhisperFactory factory = WhisperFactory.FromPath(modelPath);
@@ -173,7 +201,8 @@ namespace HTCommander.radio // Use your original namespace
                     if (builder == null) throw new InvalidOperationException("WhisperFactory.CreateBuilder returned null.");
 
                     // --- Configure the processor ---
-                    builder = builder.WithThreads(Math.Max(1, Environment.ProcessorCount / 2));
+                    // Reduced thread count for better CPU sharing
+                    builder = builder.WithThreads(Math.Max(2, Environment.ProcessorCount / 3));
                     if (language == "auto") { builder = builder.WithLanguageDetection(); } else { builder = builder.WithLanguage(language); }
                     builder = builder.WithTokenTimestamps();
                     builder = builder.WithSegmentEventHandler(OnWhisperInternalSegmentReceived);
@@ -190,13 +219,20 @@ namespace HTCommander.radio // Use your original namespace
 
         public void StartVoiceSegment()
         {
-
+            // Signal that a new segment is starting
+            isNewSegment = true;
+            wasRecentlySpeech = false;
+            silentFrameCount = 0;
+            if (onNewSegment != null) { onNewSegment(); }
         }
 
         // Reset finishes the current segment and starts a new one
         public void ResetVoiceSegment()
         {
             ProcessAudioChunk(null, 0, 0, null);
+            segmentStartTime = DateTime.MinValue;
+            wasRecentlySpeech = false;
+            silentFrameCount = 0;
         }
 
         int segmentsOverlap = 512000;
@@ -205,13 +241,60 @@ namespace HTCommander.radio // Use your original namespace
         {
             if (_processor == null) return;
             if (disposed) return;
+
             if (length > 0)
             {
+                // VAD: Check for speech activity
+                bool isSpeech = CheckForSpeech(data, index, length);
+
+                if (!isSpeech)
+                {
+                    silentFrameCount++;
+
+                    // Discard leading silence (before any speech detected)
+                    if (!wasRecentlySpeech && audioBufferLength < 32000 && silentFrameCount > LEADING_SILENCE_THRESHOLD)
+                    {
+                        Debug($"Discarding leading silence ({silentFrameCount} silent frames)");
+                        return;
+                    }
+
+                    // Auto-finalize after prolonged silence following speech
+                    if (wasRecentlySpeech && silentFrameCount > TRAILING_SILENCE_THRESHOLD)
+                    {
+                        Debug($"Detected {silentFrameCount} frames of silence after speech - auto-finalizing");
+                        ProcessAudioChunk(null, 0, 0, null); // Force completion
+                        return;
+                    }
+                }
+                else
+                {
+                    // Speech detected
+                    if (silentFrameCount > 0)
+                    {
+                        Debug($"Speech resumed after {silentFrameCount} silent frames");
+                    }
+                    silentFrameCount = 0;
+                    wasRecentlySpeech = true;
+                }
+
                 // Collect the time and channel of the first audio frame
                 if (audioBufferChannel == null)
                 {
                     audioBufferTime = DateTime.Now;
                     audioBufferChannel = channel;
+
+                    // CAPTURE THE SEGMENT START TIME
+                    if (segmentStartTime == DateTime.MinValue)
+                    {
+                        segmentStartTime = DateTime.Now;
+                    }
+
+                    // This is the start of a new segment
+                    if (isNewSegment)
+                    {
+                        isNewSegment = false;
+                        if (onNewSegment != null) { onNewSegment(); }
+                    }
                 }
 
                 // Gather up a bunch of audio data
@@ -297,18 +380,68 @@ namespace HTCommander.radio // Use your original namespace
             }
         }
 
+        /// <summary>
+        /// Checks if the audio chunk contains speech using WebRTC VAD
+        /// </summary>
+        private bool CheckForSpeech(byte[] data, int index, int length)
+        {
+            if (vad == null) return true; // If VAD is not available, assume speech
+
+            try
+            {
+                // VAD works best with specific frame sizes at 16kHz, 32kHz, or 48kHz
+                // At 32kHz, 16-bit mono:
+                // 10ms = 640 bytes (320 samples * 2 bytes)
+                // 20ms = 1280 bytes (640 samples * 2 bytes)
+                // 30ms = 1920 bytes (960 samples * 2 bytes)
+
+                const int frameSize = 1280; // 20ms at 32kHz
+
+                if (length < frameSize)
+                {
+                    // Not enough data for VAD analysis, assume speech to be safe
+                    return true;
+                }
+
+                // Analyze the first valid frame
+                byte[] frame = new byte[frameSize];
+                Array.Copy(data, index, frame, 0, Math.Min(frameSize, length));
+
+                // VAD analysis at 32kHz with 20ms frame length
+                bool hasSpeech = vad.HasSpeech(frame, SampleRate.Is32kHz, FrameLength.Is20ms);
+
+                return hasSpeech;
+            }
+            catch (Exception ex)
+            {
+                Debug($"VAD error: {ex.Message}");
+                return true; // On error, assume speech to avoid dropping audio
+            }
+        }
+
         public void Dispose()
         {
             disposed = true;
             if (_processor != null) { _processor.DisposeAsync(); }
             _processor = null;
             audioBuffer = null;
+
+            if (vad != null)
+            {
+                try { vad.Dispose(); } catch { }
+                vad = null;
+            }
         }
 
         private void OnWhisperInternalSegmentReceived(SegmentData segment)
         {
-            foreach (var token in segment.Tokens) {
+            foreach (var token in segment.Tokens)
+            {
+                // Skip non-speech tokens and low-confidence tokens
                 if (token.Text.StartsWith("[") && token.Text.EndsWith("]")) continue;
+                if (token.Text.Trim().Length == 0) continue;
+                if (token.Probability < 0.3f) continue; // Skip low-confidence tokens
+
                 NewTokens.Add(token);
             }
         }
@@ -327,8 +460,21 @@ namespace HTCommander.radio // Use your original namespace
             }
 
             if (Tokens.Count > 600) { processingAudioCompleted = true; } // Over 600 tokens, reset the token window.
-            if (onTextReady != null) { onTextReady(TokensToString(Tokens), processingAudioBufferChannel, processingAudioBufferTime, processingAudioCompleted); }
-            if (processingAudioCompleted) { Tokens.Clear(); NewTokens.Clear(); }
+
+            // Use the segment start time instead of processingAudioBufferTime
+            DateTime timeToReport = segmentStartTime != DateTime.MinValue ? segmentStartTime : processingAudioBufferTime;
+
+            if (onTextReady != null)
+            {
+                onTextReady(TokensToString(Tokens), processingAudioBufferChannel, timeToReport, processingAudioCompleted);
+            }
+
+            if (processingAudioCompleted)
+            {
+                Tokens.Clear();
+                NewTokens.Clear();
+                segmentStartTime = DateTime.MinValue; // RESET for next segment
+            }
 
             // We are done, process the next round
             lock (ProcessingHolds)
@@ -343,8 +489,9 @@ namespace HTCommander.radio // Use your original namespace
                     processingAudioCompleted = p.holdAudioCompleted;
                     try
                     {
-                        Task.Run(() => {
-                            try{ if (_processor != null) { _processor.Process(p.holdAudioBuffer); } } catch (Exception ex) { Console.WriteLine(ex.Message); }
+                        Task.Run(() =>
+                        {
+                            try { if (_processor != null) { _processor.Process(p.holdAudioBuffer); } } catch (Exception ex) { Console.WriteLine(ex.Message); }
                         })
                         .ContinueWith(task => { if (task.IsCompleted) { OnWhispeCompleted(); } });
                     }
@@ -374,7 +521,7 @@ namespace HTCommander.radio // Use your original namespace
         {
             using (var sourceStream = new RawSourceWaveStream(inputBytes, inputIndex, inputLength, _sourceAudioFormat))
             using (var resampler = new MediaFoundationResampler(sourceStream, _targetAudioFormat)) // Use MediaFoundationResampler (requires Windows Media Foundation)
-            // using (var resampler = new WaveFormatConversionStream(_targetAudioFormat, sourceStream)) // Alternative: WaveFormatConversionStream (more basic, cross-platform)
+                                                                                                   // using (var resampler = new WaveFormatConversionStream(_targetAudioFormat, sourceStream)) // Alternative: WaveFormatConversionStream (more basic, cross-platform)
             {
                 // Estimate output size reasonably
                 int estimatedOutputLength = (int)((double)inputLength * _targetAudioFormat.SampleRate / _sourceAudioFormat.SampleRate * _targetAudioFormat.Channels / _sourceAudioFormat.Channels * _targetAudioFormat.BitsPerSample / _sourceAudioFormat.BitsPerSample);
@@ -394,7 +541,8 @@ namespace HTCommander.radio // Use your original namespace
         private string TokensToString(List<WhisperToken> tokens)
         {
             StringBuilder sb = new StringBuilder();
-            foreach (var token in tokens) {
+            foreach (var token in tokens)
+            {
                 //if (token.Text.StartsWith("[") && token.Text.EndsWith("]")) continue;
                 sb.Append(token.Text);
             }
@@ -416,200 +564,6 @@ namespace HTCommander.radio // Use your original namespace
         private const int MinMatchLength = 3;
         // Time tolerance when comparing token start times during matching
         private const int TimeTolerance = 100; // In seconds. Adjust based on observed jitter.
-
-        /*
-        /// <summary>
-        /// Merges a new list of tokens into an existing list, using an offset.
-        /// It attempts to find a matching sequence in the overlap to determine
-        /// the best midpoint cut-off.
-        /// </summary>
-        /// <param name="existingTokens">The list of tokens already merged.</param>
-        /// <param name="newTokensArray">The new tokens from the next overlapping chunk.</param>
-        /// <param name="newChunkOffsetSec">The start time (in seconds) of the audio chunk
-        /// that produced newTokensArray, relative to the start of the first chunk.</param>
-        /// <returns>A new list containing the merged tokens.</returns>
-        public static List<WhisperToken> MergeTokens10(
-            List<WhisperToken> existingTokens,
-            List<WhisperToken> newTokensArray,
-            long newChunkOffsetSec)
-        {
-            // --- Basic Edge Cases ---
-            if (newTokensArray == null || newTokensArray.Count == 0)
-            {
-                return new List<WhisperToken>(existingTokens ?? new List<WhisperToken>());
-            }
-
-            if (existingTokens == null || existingTokens.Count == 0)
-            {
-                // Adjust timestamps of new tokens and return them
-                return newTokensArray.Select(t => CreateWhisperToken(
-                                                t.Text,
-                                                t.Start + newChunkOffsetSec,
-                                                t.End + newChunkOffsetSec,
-                                                0))
-                                    .ToList();
-            }
-
-            // --- Prepare New Tokens with Adjusted Timestamps ---
-            // Create a list and adjust times globally
-            List<WhisperToken> adjustedNewTokens = newTokensArray.Select(t => CreateWhisperToken(
-                                                        t.Text,
-                                                        t.Start + newChunkOffsetSec,
-                                                        t.End + newChunkOffsetSec,
-                                                        0))
-                                                    .ToList();
-
-            // --- Check for Non-Overlapping Case ---
-            float lastExistingEndTime = existingTokens.LastOrDefault()?.End ?? 0f;
-            float firstNewStartTime = adjustedNewTokens.FirstOrDefault()?.Start ?? float.MaxValue;
-
-            if (lastExistingEndTime < firstNewStartTime)
-            {
-                // No time overlap, simply concatenate
-                List<WhisperToken> combined = new List<WhisperToken>(existingTokens);
-                combined.AddRange(adjustedNewTokens);
-                return combined;
-            }
-
-
-            // --- Find Best Matching Sequence in Overlap ---
-            int bestMatchLength = 0;
-            int bestExistingMatchEndIndex = -1; // Index of the *last* token in the matched sequence in existingTokens
-            int bestNewMatchStartIndex = -1;    // Index of the *first* token in the matched sequence in adjustedNewTokens
-
-            // Iterate backwards through existing tokens, starting from potential overlap
-            int searchStartExisting = existingTokens.FindIndex(t => t.End >= newChunkOffsetSec);
-            if (searchStartExisting == -1) searchStartExisting = 0; // Should not happen if overlap exists, but safety first
-
-            for (int i = existingTokens.Count - 1; i >= searchStartExisting; i--)
-            {
-                // Iterate forwards through new tokens
-                for (int j = 0; j < adjustedNewTokens.Count; j++)
-                {
-                    // Check if current pair (i, j) potentially starts a match
-                    if (existingTokens[i].Text == adjustedNewTokens[j].Text &&
-                        Math.Abs(existingTokens[i].Start - adjustedNewTokens[j].Start) < TimeTolerance)
-                    {
-                        // Found a potential start, now extend the match
-                        int currentMatchLength = 0;
-                        while (i + currentMatchLength < existingTokens.Count &&
-                               j + currentMatchLength < adjustedNewTokens.Count &&
-                               existingTokens[i + currentMatchLength].Text == adjustedNewTokens[j + currentMatchLength].Text &&
-                               Math.Abs(existingTokens[i + currentMatchLength].Start - adjustedNewTokens[j + currentMatchLength].Start) < TimeTolerance)
-                        {
-                            currentMatchLength++;
-                        }
-
-                        // Check if this is the best match found so far
-                        // Prioritize longer matches. If lengths are equal, prioritize matches occurring later in existingTokens.
-                        if (currentMatchLength >= MinMatchLength && currentMatchLength >= bestMatchLength) // Use >= to favour later matches of same length
-                        {
-                            bestMatchLength = currentMatchLength;
-                            bestExistingMatchEndIndex = i + currentMatchLength - 1; // Last index of the match in existing
-                            bestNewMatchStartIndex = j;                             // First index of the match in new
-                        }
-
-                        // Optimization: If we found a match starting at j, we don't need to check
-                        // subsequent j's for the same i, as we want the *longest* match extension.
-                        // However, a new potential match could start later in adjustedNewTokens for the *same* i
-                        // if the first attempt didn't pan out long enough. So, continue the inner loop.
-                    }
-                }
-                // Optimization: If we found a very long match, we might stop early,
-                // but it's safer to check all possibilities unless performance is critical.
-            }
-
-
-            // --- Determine Cut-off Point and Merge ---
-            List<WhisperToken> mergedTokens = new List<WhisperToken>();
-            int splitIndexExisting = -1; // Index of last token to take from existingTokens
-            int splitIndexNew = -1;      // Index of first token to take from adjustedNewTokens
-
-            if (bestMatchLength >= MinMatchLength)
-            {
-                // Found a reliable match - use midpoint of the *match*
-                Console.WriteLine($"Found match length: {bestMatchLength}, ExistingEndIdx: {bestExistingMatchEndIndex}, NewStartIdx: {bestNewMatchStartIndex}");
-
-                int matchMidpointRelative = bestMatchLength / 2; // Integer division gives floor, which is fine
-                splitIndexExisting = bestExistingMatchEndIndex - (bestMatchLength - 1) + matchMidpointRelative; // Index of token at midpoint in existing
-                splitIndexNew = bestNewMatchStartIndex + matchMidpointRelative + 1;                            // Index of token *after* midpoint in new
-
-                // --- Sanity checks for indices ---
-                if (splitIndexExisting < 0) splitIndexExisting = 0;
-                if (splitIndexExisting >= existingTokens.Count) splitIndexExisting = existingTokens.Count - 1;
-                if (splitIndexNew < 0) splitIndexNew = 0;
-                // No check needed for splitIndexNew >= adjustedNewTokens.Count, slicing handles it
-
-                Console.WriteLine($"Calculated split: Take existing up to index {splitIndexExisting}, start new from index {splitIndexNew}");
-
-            }
-            else
-            {
-                // No reliable match found - Fallback to simple time-based midpoint
-                // Calculate midpoint time relative to the start of the *new* chunk's original time range
-                // Assumes a nominal chunk duration (e.g., 20s) and overlap (e.g., 8s)
-                // Example: new chunk starts at 12s, duration 20s. Overlap is 8s. Midpoint is 12s + 8s/2 = 16s.
-                // This needs knowledge of the *intended* overlap duration. Let's estimate from offset.
-                // We can estimate the overlap end time based on the last token of the previous chunk.
-                float estimatedOverlapStartTime = newChunkOffsetSec;
-                float estimatedOverlapEndTime = Math.Min(existingTokens.Last().End, adjustedNewTokens.Last().Start); // Approx end of shared time
-                if (estimatedOverlapEndTime <= estimatedOverlapStartTime)
-                {
-                    // Handle cases where overlap is minimal or negative time due calculation noise
-                    estimatedOverlapEndTime = estimatedOverlapStartTime + 1.0f; // Assume at least 1 sec overlap if calculated is bad
-                }
-
-                float fallbackMidpointTime = estimatedOverlapStartTime + (estimatedOverlapEndTime - estimatedOverlapStartTime) / 2.0f;
-
-                Console.WriteLine($"No reliable match found. Using fallback time midpoint: {fallbackMidpointTime:F2}s");
-
-
-                // Find the index right BEFORE the midpoint time in existingTokens
-                splitIndexExisting = existingTokens.FindLastIndex(t => t.Start < fallbackMidpointTime);
-                if (splitIndexExisting == -1) splitIndexExisting = 0; // Take none if midpoint is before the first token
-
-                // Find the index AT or AFTER the midpoint time in adjustedNewTokens
-                splitIndexNew = adjustedNewTokens.FindIndex(t => t.Start >= fallbackMidpointTime);
-                if (splitIndexNew == -1) splitIndexNew = adjustedNewTokens.Count; // Take none if midpoint is after the last token
-
-                Console.WriteLine($"Fallback split: Take existing up to index {splitIndexExisting}, start new from index {splitIndexNew}");
-            }
-
-            // --- Perform the Merge ---
-            // Add tokens from the existing list up to the split point
-            mergedTokens.AddRange(existingTokens.Take(splitIndexExisting + 1));
-
-            // Add tokens from the new list starting from the split point
-            if (splitIndexNew < adjustedNewTokens.Count)
-            {
-                mergedTokens.AddRange(adjustedNewTokens.Skip(splitIndexNew));
-            }
-
-            // --- Final check for monotonicity (optional but good practice) ---
-            for (int k = 1; k < mergedTokens.Count; k++)
-            {
-                if (mergedTokens[k].Start < mergedTokens[k - 1].Start)
-                {
-                    // This indicates an issue in the merge logic or timestamp inconsistency
-                    Console.WriteLine($"Warning: Timestamp monotonicity violation at index {k}: {mergedTokens[k - 1]} followed by {mergedTokens[k]}");
-                    // Corrective action could be attempted here, e.g., adjusting start times,
-                    // but it's often better to flag it and refine the merge logic.
-                    // Simple fix: Adjust start time of current token if slightly off
-                    if (mergedTokens[k].Start < mergedTokens[k - 1].End)
-                    {
-                        mergedTokens[k].Start = mergedTokens[k - 1].End;
-                    }
-                }
-                // Ensure EndTime >= StartTime
-                if (mergedTokens[k].End < mergedTokens[k].Start)
-                {
-                    mergedTokens[k].End = mergedTokens[k].Start; // Simple fix
-                }
-            }
-
-            return mergedTokens;
-        }
-        */
 
         /// <summary>
         /// Merges a new list of tokens into an existing list, using an offset
@@ -635,20 +589,20 @@ namespace HTCommander.radio // Use your original namespace
             {
                 // Adjust timestamps of new tokens and return them
                 return newTokensArray.Select(t => CreateWhisperToken(
-                                                t.Text,
-                                                t.Start + newChunkOffsetSec, // Use .Start
-                                                t.End + newChunkOffsetSec,   // Use .End
-                                                t.Probability))
-                                    .ToList();
+                            t.Text,
+                            t.Start + newChunkOffsetSec, // Use .Start
+                            t.End + newChunkOffsetSec, // Use .End
+                            t.Probability))
+                          .ToList();
             }
 
             // --- Prepare New Tokens with Adjusted Timestamps ---
             List<WhisperToken> adjustedNewTokens = newTokensArray.Select(t => CreateWhisperToken(
-                                                        t.Text,
-                                                        t.Start + newChunkOffsetSec, // Use .Start
-                                                        t.End + newChunkOffsetSec,   // Use .End
-                                                        t.Probability))
-                                                    .ToList();
+                                t.Text,
+                                t.Start + newChunkOffsetSec, // Use .Start
+                                t.End + newChunkOffsetSec, // Use .End
+                                t.Probability))
+                              .ToList();
 
             // --- Check for Non-Overlapping Case ---
             float lastExistingEndTime = existingTokens.LastOrDefault()?.End ?? 0f; // Use .End
@@ -664,8 +618,8 @@ namespace HTCommander.radio // Use your original namespace
             // --- Find Best Matching Sequence in Overlap ---
             int bestMatchLength = 0;
             int bestMatchStartIdxExisting = -1; // Start index of the match in existingTokens
-            int bestMatchStartIdxNew = -1;      // Start index of the match in adjustedNewTokens
-            int bestMatchEndIdxExisting = -1;   // End index of the match in existingTokens
+            int bestMatchStartIdxNew = -1; // Start index of the match in adjustedNewTokens
+            int bestMatchEndIdxExisting = -1; // End index of the match in existingTokens
 
 
             // Iterate backwards through existing tokens, starting from potential overlap
@@ -682,9 +636,9 @@ namespace HTCommander.radio // Use your original namespace
                     {
                         int currentMatchLength = 0;
                         while (i + currentMatchLength < existingTokens.Count &&
-                               j + currentMatchLength < adjustedNewTokens.Count &&
-                               existingTokens[i + currentMatchLength].Text == adjustedNewTokens[j + currentMatchLength].Text &&
-                               Math.Abs(existingTokens[i + currentMatchLength].Start - adjustedNewTokens[j + currentMatchLength].Start) < TimeTolerance) // Use .Start
+                            j + currentMatchLength < adjustedNewTokens.Count &&
+                            existingTokens[i + currentMatchLength].Text == adjustedNewTokens[j + currentMatchLength].Text &&
+                            Math.Abs(existingTokens[i + currentMatchLength].Start - adjustedNewTokens[j + currentMatchLength].Start) < TimeTolerance) // Use .Start
                         {
                             currentMatchLength++;
                         }
@@ -703,12 +657,12 @@ namespace HTCommander.radio // Use your original namespace
             // --- Determine Cut-off Point and Merge ---
             List<WhisperToken> mergedTokens = new List<WhisperToken>();
             int splitIndexExisting = -1; // Index of LAST token to take from existingTokens
-            int splitIndexNew = -1;      // Index of FIRST token to take from adjustedNewTokens
+            int splitIndexNew = -1; // Index of FIRST token to take from adjustedNewTokens
 
             if (bestMatchLength >= MinMatchLength)
             {
                 // --- Found a reliable match - Use probability at midpoint ---
-                //Console.WriteLine($"Found match length: {bestMatchLength}, ExistingMatchIdx: [{bestMatchStartIdxExisting}-{bestMatchEndIdxExisting}], NewMatchStartIdx: {bestMatchStartIdxNew}");
+                //Console.WriteLine($"Found match length: , ExistingMatchIdx: [-], NewMatchStartIdx: ");
 
                 // Calculate the index corresponding to the midpoint of the matched sequence
                 int midMatchIdxRelative = bestMatchLength / 2;
@@ -719,22 +673,22 @@ namespace HTCommander.radio // Use your original namespace
                 WhisperToken tokenMidExisting = existingTokens[midIndexExisting];
                 WhisperToken tokenMidNew = adjustedNewTokens[midIndexNew];
 
-                //Console.WriteLine($"Midpoint Compare: Existing='{tokenMidExisting}' vs New='{tokenMidNew}'");
+                //Console.WriteLine($"Midpoint Compare: Existing='' vs New=''");
 
                 // Decide based on probability
                 if (tokenMidExisting.Probability >= tokenMidNew.Probability)
                 {
                     // Prefer the existing token's version at the midpoint
                     splitIndexExisting = midIndexExisting; // Take existing up to and including this token
-                    splitIndexNew = midIndexNew + 1;       // Start new list *after* the corresponding midpoint token
-                    //Console.WriteLine($"Decision: Prefer Existing (P={tokenMidExisting.Probability:F3} >= P={tokenMidNew.Probability:F3}). Split after existing idx {splitIndexExisting}, start new idx {splitIndexNew}");
+                    splitIndexNew = midIndexNew + 1; // Start new list *after* the corresponding midpoint token
+                                                     //Console.WriteLine($"Decision: Prefer Existing (P={tokenMidExisting.Probability:F3} >= P={tokenMidNew.Probability:F3}). Split after existing idx , start new idx ");
                 }
                 else
                 {
                     // Prefer the new token's version at the midpoint
                     splitIndexExisting = midIndexExisting - 1; // Take existing up to the token *before* the midpoint
-                    splitIndexNew = midIndexNew;               // Start new list *at* the midpoint token
-                    //Console.WriteLine($"Decision: Prefer New (P={tokenMidNew.Probability:F3} > P={tokenMidExisting.Probability:F3}). Split after existing idx {splitIndexExisting}, start new idx {splitIndexNew}");
+                    splitIndexNew = midIndexNew; // Start new list *at* the midpoint token
+                                                 //Console.WriteLine($"Decision: Prefer New (P={tokenMidNew.Probability:F3} > P={tokenMidExisting.Probability:F3}). Split after existing idx , start new idx ");
                 }
 
                 // --- Sanity checks for indices ---
@@ -760,11 +714,11 @@ namespace HTCommander.radio // Use your original namespace
                 splitIndexExisting = existingTokens.FindLastIndex(t => t.Start < fallbackMidpointTime); // Use .Start
                                                                                                         // If midpoint is before *any* token starts, this will be -1, which is correct (take none).
 
-                // Find the index AT or AFTER the midpoint time in adjustedNewTokens
+                // Find the index ATor AFTER the midpoint time in adjustedNewTokens
                 splitIndexNew = adjustedNewTokens.FindIndex(t => t.Start >= fallbackMidpointTime); // Use .Start
                 if (splitIndexNew == -1) splitIndexNew = adjustedNewTokens.Count; // Take none if midpoint is after the last token starts
 
-                //Console.WriteLine($"Fallback split: Take existing up to index {splitIndexExisting}, start new from index {splitIndexNew}");
+                //Console.WriteLine($"Fallback split: Take existing up to index , start new from index ");
             }
 
             // --- Perform the Merge ---
@@ -784,7 +738,7 @@ namespace HTCommander.radio // Use your original namespace
                 // Check if current token starts before previous one *started* (more robust than checking against previous End)
                 if (mergedTokens[k].Start < mergedTokens[k - 1].Start + 0.01f) // Added small tolerance
                 {
-                    //Console.WriteLine($"Warning: Timestamp monotonicity violation at index {k}: {mergedTokens[k - 1]} followed by {mergedTokens[k]}");
+                    //Console.WriteLine($"Warning: Timestamp monotonicity violation at index : {mergedTokens[k - 1]} followed by {mergedTokens[k]}");
                     // Simple fix: Adjust Start time if it overlaps significantly with previous *End* time
                     if (mergedTokens[k].Start < mergedTokens[k - 1].End)
                     {
@@ -794,7 +748,7 @@ namespace HTCommander.radio // Use your original namespace
                 // Ensure End >= Start
                 if (mergedTokens[k].End < mergedTokens[k].Start)
                 {
-                    //Console.WriteLine($"Warning: Correcting End time for token at index {k}: {mergedTokens[k]}");
+                    //Console.WriteLine($"Warning: Correcting End time for token at index : {mergedTokens[k]}");
                     mergedTokens[k].End = mergedTokens[k].Start;
                 }
             }

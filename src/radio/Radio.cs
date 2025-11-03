@@ -20,6 +20,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Net;
+using System.Threading.Tasks;
 
 namespace HTCommander
 {
@@ -404,7 +405,51 @@ namespace HTCommander
 
         private void RadioAudio_onTextReady(string text, string channel, DateTime time, bool completed, byte[] audioData)
         {
-            if (onTextReady != null) { onTextReady(text, channel, time, completed, audioData); }
+            try
+            {
+                Debug($"[Radio] ===== TEXT READY EVENT ===== ");
+                Debug($"[Radio] Completed: {completed}");
+                Debug($"[Radio] Text: '{text?.Substring(0, Math.Min(100, text?.Length ?? 0))}'");
+                Debug($"[Radio] Channel: {channel}");
+                Debug($"[Radio] Time: {time:yyyy-MM-dd HH:mm:ss.fff}");
+                Debug($"[Radio] Audio length: {audioData?.Length ?? 0} bytes");
+                Debug($"[Radio] Text length: {text?.Length ?? 0} chars");
+
+                if (!completed)
+                {
+                    Debug($"[Radio] SKIPPING: Partial result, not firing event");
+                    return;
+                }
+
+                if (string.IsNullOrWhiteSpace(text))
+                {
+                    Debug($"[Radio] Completed but text is empty");
+                    // Still fire the event if we have audio data
+                    if (audioData == null || audioData.Length == 0)
+                    {
+                        Debug($"[Radio] No audio data either, skipping event");
+                        return;
+                    }
+                }
+
+                Debug($"[Radio] Firing onTextReady event to MainForm");
+
+                // Fire the event - MainForm will handle database logging
+                if (onTextReady != null)
+                {
+                    onTextReady(text, channel, time, completed, audioData);
+                }
+                else
+                {
+                    Debug($"[Radio] WARNING: onTextReady event has no subscribers!");
+                }
+            }
+            catch (Exception ex)
+            {
+                Debug($"[Radio] !!!!! EXCEPTION in onTextReady !!!!!");
+                Debug($"[Radio] Error: {ex.Message}");
+                Debug($"[Radio] Stack: {ex.StackTrace}");
+            }
         }
 
         private void RadioAudio_onProcessingVoice(bool listening, bool processing)

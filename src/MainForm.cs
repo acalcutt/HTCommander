@@ -223,109 +223,107 @@ namespace HTCommander
 
                     // Create Radios table
                     var createRadios = @"
-                        IF NOT EXISTS (SELECT * FROM sys.tables WHERE name = 'Radios')
-                        CREATE TABLE Radios (
-                          MACAddress NVARCHAR(50) PRIMARY KEY,
-                          Nickname NVARCHAR(100)
-                        )";
+                IF NOT EXISTS (SELECT * FROM sys.tables WHERE name = 'Radios')
+                CREATE TABLE Radios (
+                  MACAddress NVARCHAR(50) PRIMARY KEY,
+                  Nickname NVARCHAR(100)
+                )";
 
                     // Create RadioStatus table
                     var createRadioStatus = @"
-                        IF NOT EXISTS (SELECT * FROM sys.tables WHERE name = 'RadioStatus')
-                        CREATE TABLE RadioStatus (
-                          Id BIGINT IDENTITY(1,1) PRIMARY KEY,
-                          Timestamp DATETIME2 NOT NULL DEFAULT GETDATE(),
-                          RadioMAC NVARCHAR(50),
-                          State NVARCHAR(50),
-                          Connected BIT,
-                          RSSI INT,
-                          Battery INT,
-                          IsInRx BIT,
-                          IsInTx BIT,
-                          ChannelA INT,
-                          ChannelB INT,
-                          DualWatch BIT,
-                          Scan BIT,
-                          CurrentRegion INT,
-                        CurrentChannelId INT
-                        )";
+                IF NOT EXISTS (SELECT * FROM sys.tables WHERE name = 'RadioStatus')
+                CREATE TABLE RadioStatus (
+                  Id BIGINT IDENTITY(1,1) PRIMARY KEY,
+                  Timestamp DATETIME2 NOT NULL DEFAULT GETDATE(),
+                  RadioMAC NVARCHAR(50),
+                  State NVARCHAR(50),
+                  Connected BIT,
+                  RSSI INT,
+                  Battery INT,
+                  IsInRx BIT,
+                  IsInTx BIT,
+                  ChannelA INT,
+                  ChannelB INT,
+                  DualWatch BIT,
+                  Scan BIT,
+                  CurrentRegion INT,
+                  CurrentChannelId INT
+                )";
 
-                    // Create Channels table
+                    // Create Channels table with composite primary key
                     var createChannels = @"
-                        IF NOT EXISTS (SELECT * FROM sys.tables WHERE name = 'Channels')
-                        CREATE TABLE Channels (
-                          Id INT PRIMARY KEY,
-                          RadioMAC NVARCHAR(50),
-                          Name NVARCHAR(100),
-                          RxFreq BIGINT,
-                          TxFreq BIGINT,
-                          RxFreqMhz NVARCHAR(20),
-                          TxFreqMhz NVARCHAR(20),
-                          LastUpdated DATETIME2 NOT NULL DEFAULT GETDATE()
-                        )";
+                IF NOT EXISTS (SELECT * FROM sys.tables WHERE name = 'Channels')
+                CREATE TABLE Channels (
+                  RadioMAC NVARCHAR(50) NOT NULL,
+                  Id INT NOT NULL,
+                  Name NVARCHAR(100),
+                  RxFreq BIGINT,
+                  TxFreq BIGINT,
+                  RxFreqMhz NVARCHAR(20),
+                  TxFreqMhz NVARCHAR(20),
+                  LastUpdated DATETIME2 NOT NULL DEFAULT GETDATE(),
+                  PRIMARY KEY (RadioMAC, Id)
+                )";
 
                     // Create VoiceMessages table
                     var createVoiceMessages = @"
-                        IF NOT EXISTS (SELECT * FROM sys.tables WHERE name = 'VoiceMessages')
-                        CREATE TABLE VoiceMessages (
-                          Id BIGINT IDENTITY(1,1) PRIMARY KEY,
-                          RadioMAC NVARCHAR(50),
-                          Timestamp DATETIME2 NOT NULL,
-                          Text NVARCHAR(MAX),
-                          AudioClip VARBINARY(MAX) NULL,
-                          Channel NVARCHAR(100),
-                          Completed BIT,
-                          Outgoing BIT
-                        )";
+                IF NOT EXISTS (SELECT * FROM sys.tables WHERE name = 'VoiceMessages')
+                CREATE TABLE VoiceMessages (
+                  Id BIGINT IDENTITY(1,1) PRIMARY KEY,
+                  RadioMAC NVARCHAR(50),
+                  Timestamp DATETIME2 NOT NULL,
+                  Text NVARCHAR(MAX),
+                  AudioClip VARBINARY(MAX) NULL,
+                  Channel NVARCHAR(100),
+                  Completed BIT,
+                  Outgoing BIT
+                )";
 
                     // Create GpsPositions table
                     var createGpsPositions = @"
-                        IF NOT EXISTS (SELECT * FROM sys.tables WHERE name = 'GpsPositions')
-                        CREATE TABLE GpsPositions (
-                          Id BIGINT IDENTITY(1,1) PRIMARY KEY,
-                          RadioMAC NVARCHAR(50),
-                          Timestamp DATETIME2 NOT NULL,
-                          Latitude FLOAT,
-                          Longitude FLOAT,
-                          Altitude FLOAT,
-                          Speed FLOAT,
-                          Locked BIT
-                        )";
+                IF NOT EXISTS (SELECT * FROM sys.tables WHERE name = 'GpsPositions')
+                CREATE TABLE GpsPositions (
+                  Id BIGINT IDENTITY(1,1) PRIMARY KEY,
+                  RadioMAC NVARCHAR(50),
+                  Timestamp DATETIME2 NOT NULL,
+                  Latitude FLOAT,
+                  Longitude FLOAT,
+                  Altitude FLOAT,
+                  Speed FLOAT,
+                  Locked BIT
+                )";
 
                     // Create AprsMessages table
                     var createAprsMessages = @"
-                        IF NOT EXISTS (SELECT * FROM sys.tables WHERE name = 'AprsMessages')
-                        CREATE TABLE AprsMessages (
-                          Id BIGINT IDENTITY(1,1) PRIMARY KEY,
-                          RadioMAC NVARCHAR(50),
-                          Timestamp DATETIME2 NOT NULL,
-                          FromCallsign NVARCHAR(50),
-                          ToCallsign NVARCHAR(50),
-                          MessageText NVARCHAR(MAX),
-                          MessageId NVARCHAR(10),
-                          Outgoing BIT,
-                          AuthState INT
-                        )";
+                IF NOT EXISTS (SELECT * FROM sys.tables WHERE name = 'AprsMessages')
+                CREATE TABLE AprsMessages (
+                  Id BIGINT IDENTITY(1,1) PRIMARY KEY,
+                  RadioMAC NVARCHAR(50),
+                  Timestamp DATETIME2 NOT NULL,
+                  FromCallsign NVARCHAR(50),
+                  ToCallsign NVARCHAR(50),
+                  MessageText NVARCHAR(MAX),
+                  MessageId NVARCHAR(10),
+                  Outgoing BIT,
+                  AuthState INT
+                )";
 
-                    // Create RadioCommands table (NEW)
+                    // Create RadioCommands table
                     var createRadioCommands = @"
-                        IF NOT EXISTS (SELECT * FROM sys.tables WHERE name = 'RadioCommands')
-                        CREATE TABLE RadioCommands (
-                          Id BIGINT IDENTITY(1,1) PRIMARY KEY,
-                          RadioMAC NVARCHAR(50),
-                          Timestamp DATETIME2 NOT NULL DEFAULT GETDATE(),
-                          Command NVARCHAR(50) NOT NULL,
-                          Parameters NVARCHAR(MAX),
-                          Executed BIT DEFAULT 0,
-                          ExecutedAt DATETIME2 NULL,
-                          Success BIT NULL,
-                          Result NVARCHAR(MAX) NULL
-                        )";
+                IF NOT EXISTS (SELECT * FROM sys.tables WHERE name = 'RadioCommands')
+                CREATE TABLE RadioCommands (
+                  Id BIGINT IDENTITY(1,1) PRIMARY KEY,
+                  RadioMAC NVARCHAR(50),
+                  Timestamp DATETIME2 NOT NULL DEFAULT GETDATE(),
+                  Command NVARCHAR(50) NOT NULL,
+                  Parameters NVARCHAR(MAX),
+                  Executed BIT DEFAULT 0,
+                  ExecutedAt DATETIME2 NULL,
+                  Success BIT NULL,
+                  Result NVARCHAR(MAX) NULL
+                )";
 
-                    // ----------------------------------------------------------------
-                    // 2. Execute SQL commands
-                    // ----------------------------------------------------------------
-
+                    // Execute SQL commands
                     using (var cmd = new SqlCommand(createRadios, conn))
                         cmd.ExecuteNonQuery();
 
@@ -355,7 +353,6 @@ namespace HTCommander
                 DebugTrace($"Database initialization error: {ex.Message}");
             }
         }
-
         public void RefreshDatabaseSettings()
         {
             // Stop existing poller if running
@@ -370,6 +367,9 @@ namespace HTCommander
             // Re-read settings saved by the DatabaseSettingsForm
             databaseEnabled = (registry.ReadInt("DatabaseEnabled", 0) != 0);
             sqlConnectionString = registry.ReadString("DatabaseConnectionString", "");
+
+            // ADD DIAGNOSTIC LOGGING
+            DebugTrace($"Database settings refreshed: Enabled={databaseEnabled}, HasConnectionString={!string.IsNullOrEmpty(sqlConnectionString)}");
 
             if (databaseEnabled && !string.IsNullOrEmpty(sqlConnectionString))
             {
@@ -597,16 +597,26 @@ namespace HTCommander
             // Log outgoing voice to database
             if (databaseEnabled)
             {
-                Task.Run(() => LogVoiceMessageToDatabase(text, "Local", DateTime.Now, true, true, null));
+                Task.Run(() => LogVoiceMessageToDatabase(
+                    text,
+                    radio.currentChannelName ?? "Local",
+                    DateTime.Now,
+                    true,
+                    true,
+                    null
+                ));
             }
         }
 
-        // Update the existing ConnectedRadioMac  to send more detailed info
+        // Update the existing ConnectedRadioMac to send more detailed info
         public void BroadcastRadioStatus()
         {
             if (webserver == null) return;
 
             object statusData; // Change to object type
+
+            // ADD DIAGNOSTIC LOGGING
+            DebugTrace($"BroadcastRadioStatus called: State={radio.State}, DatabaseEnabled={databaseEnabled}, ConnectedRadioMac={this.ConnectedRadioMac}");
 
             // If connected, add detailed status
             if (radio.State == RadioState.Connected && radio.HtStatus != null && radio.Settings != null)
@@ -652,6 +662,7 @@ namespace HTCommander
             // Log to database
             if (databaseEnabled)
             {
+                DebugTrace($"Attempting to log radio status to database...");
                 Task.Run(() => LogRadioStatusToDatabase(statusData));
             }
         }
@@ -729,7 +740,11 @@ namespace HTCommander
 
         private async Task LogRadioStatusToDatabase(object statusData)
         {
-            if (string.IsNullOrEmpty(sqlConnectionString)) return;
+            if (string.IsNullOrEmpty(sqlConnectionString))
+            {
+                DebugTrace("LogRadioStatusToDatabase: sqlConnectionString is null or empty");
+                return;
+            }
 
             try
             {
@@ -743,16 +758,18 @@ namespace HTCommander
                     string macAddress = GetValue(data, "radioMAC") as string;
                     string nickname = GetValue(data, "radioNickname") as string;
 
+                    DebugTrace($"LogRadioStatusToDatabase: MAC={macAddress}, Nickname={nickname}");
+
                     if (!string.IsNullOrEmpty(macAddress))
                     {
                         await EnsureRadioEntryExists(conn, macAddress, nickname);
                     }
 
                     var sql = @"
-                        INSERT INTO RadioStatus (RadioMAC, State, Connected, RSSI, Battery, IsInRx, IsInTx, 
-                          ChannelA, ChannelB, DualWatch, Scan, CurrentRegion, CurrentChannelId)
-                          VALUES (@RadioMAC, @State, @Connected, @RSSI, @Battery, @IsInRx, @IsInTx, 
-                          @ChannelA, @ChannelB, @DualWatch, @Scan, @CurrentRegion, @CurrentChannelId)";
+                INSERT INTO RadioStatus (RadioMAC, State, Connected, RSSI, Battery, IsInRx, IsInTx, 
+                  ChannelA, ChannelB, DualWatch, Scan, CurrentRegion, CurrentChannelId)
+                  VALUES (@RadioMAC, @State, @Connected, @RSSI, @Battery, @IsInRx, @IsInTx, 
+                  @ChannelA, @ChannelB, @DualWatch, @Scan, @CurrentRegion, @CurrentChannelId)";
 
                     using (var cmd = new SqlCommand(sql, conn))
                     {
@@ -771,6 +788,7 @@ namespace HTCommander
                         cmd.Parameters.AddWithValue("@CurrentChannelId", GetValue(data, "currentChannelId"));
 
                         await cmd.ExecuteNonQueryAsync();
+                        DebugTrace("LogRadioStatusToDatabase: Successfully inserted radio status");
                     }
                 }
             }
@@ -782,10 +800,20 @@ namespace HTCommander
 
         private async Task LogChannelsToDatabase()
         {
-            if (string.IsNullOrEmpty(sqlConnectionString) || radio.Channels == null) return;
+            if (string.IsNullOrEmpty(sqlConnectionString) || radio.Channels == null)
+            {
+                DebugTrace($"LogChannelsToDatabase: Skipped - ConnectionString={!string.IsNullOrEmpty(sqlConnectionString)}, HasChannels={radio.Channels != null}");
+                return;
+            }
 
             string macAddress = this.ConnectedRadioMac;
-            if (string.IsNullOrEmpty(macAddress)) return;
+            if (string.IsNullOrEmpty(macAddress))
+            {
+                DebugTrace("LogChannelsToDatabase: ConnectedRadioMac is null or empty");
+                return;
+            }
+
+            DebugTrace($"LogChannelsToDatabase: Starting for MAC={macAddress}, ChannelCount={radio.Channels.Length}");
 
             try
             {
@@ -793,20 +821,21 @@ namespace HTCommander
                 {
                     await conn.OpenAsync();
 
+                    int channelsLogged = 0;
                     foreach (var channel in radio.Channels)
                     {
                         if (channel == null) continue;
 
                         var sql = @"
-                            MERGE Channels AS target
-                            USING (SELECT @Id AS Id, @RadioMAC AS MAC) AS source
-                            ON target.Id = source.Id AND target.RadioMAC = source.MAC
-                            WHEN MATCHED THEN
-                            UPDATE SET Name = @Name, RxFreq = @RxFreq, TxFreq = @TxFreq, 
-                              RxFreqMhz = @RxFreqMhz, TxFreqMhz = @TxFreqMhz, LastUpdated = GETDATE()
-                            WHEN NOT MATCHED THEN
-                            INSERT (Id, RadioMAC, Name, RxFreq, TxFreq, RxFreqMhz, TxFreqMhz)
-                            VALUES (@Id, @RadioMAC, @Name, @RxFreq, @TxFreq, @RxFreqMhz, @TxFreqMhz);";
+                    MERGE Channels AS target
+                    USING (SELECT @Id AS Id, @RadioMAC AS MAC) AS source
+                    ON target.Id = source.Id AND target.RadioMAC = source.MAC
+                    WHEN MATCHED THEN
+                        UPDATE SET Name = @Name, RxFreq = @RxFreq, TxFreq = @TxFreq, 
+                                   RxFreqMhz = @RxFreqMhz, TxFreqMhz = @TxFreqMhz, LastUpdated = GETDATE()
+                    WHEN NOT MATCHED THEN
+                        INSERT (Id, RadioMAC, Name, RxFreq, TxFreq, RxFreqMhz, TxFreqMhz)
+                        VALUES (@Id, @RadioMAC, @Name, @RxFreq, @TxFreq, @RxFreqMhz, @TxFreqMhz);";
 
                         using (var cmd = new SqlCommand(sql, conn))
                         {
@@ -821,8 +850,10 @@ namespace HTCommander
                                 (channel.tx_freq / 1000000.0).ToString("F3"));
 
                             await cmd.ExecuteNonQueryAsync();
+                            channelsLogged++;
                         }
                     }
+                    DebugTrace($"LogChannelsToDatabase: Successfully logged {channelsLogged} channels");
                 }
             }
             catch (Exception ex)
@@ -853,7 +884,9 @@ namespace HTCommander
                         cmd.Parameters.AddWithValue("@Timestamp", time);
                         cmd.Parameters.AddWithValue("@RadioMAC", macAddress);
                         cmd.Parameters.AddWithValue("@Text", text ?? (object)DBNull.Value);
-                        cmd.Parameters.AddWithValue("@AudioClip", audioClip ?? (object)DBNull.Value);
+                        SqlParameter audioParam = new SqlParameter("@AudioClip", System.Data.SqlDbType.VarBinary, -1);
+                        audioParam.Value = audioClip ?? (object)DBNull.Value;
+                        cmd.Parameters.Add(audioParam);
                         cmd.Parameters.AddWithValue("@Channel", channel ?? (object)DBNull.Value);
                         cmd.Parameters.AddWithValue("@Completed", completed);
                         cmd.Parameters.AddWithValue("@Outgoing", outgoing);
@@ -1506,28 +1539,45 @@ namespace HTCommander
                 return;
             }
 
-            if ((text == null) || (text.Trim().Length > 0))
+            // Display transcription (even if empty) or show that audio was received
+            if (completed)
             {
+                string displayText = text;
+
+                // If no text was transcribed but we have audio, indicate that
+                if (string.IsNullOrEmpty(text) && audioData != null)
+                {
+                    displayText = "[Audio received - transcription failed]";
+                }
+                else if (string.IsNullOrEmpty(text))
+                {
+                    displayText = "[No audio/transcription]";
+                }
+
                 // Suspend painting
                 //Utils.SendMessage(voiceHistoryTextBox.Handle, Utils.WM_SETREDRAW, IntPtr.Zero, IntPtr.Zero);
 
-                // Perform update
-                voiceHistoryTextBox.Rtf = voiceHistoryCompleted;
-                RtfBuilder.AddFormattedEntry(voiceHistoryTextBox, time, channel, text != null ? text.Trim() : null, completed, false);
-                if (completed) { voiceHistoryCompleted = voiceHistoryTextBox.Rtf; }
+                // Perform update - only show non-null text
+                if (!string.IsNullOrEmpty(displayText))
+                {
+                    voiceHistoryTextBox.Rtf = voiceHistoryCompleted;
+                    RtfBuilder.AddFormattedEntry(voiceHistoryTextBox, time, channel, displayText.Trim(), true, false);
+                    voiceHistoryCompleted = voiceHistoryTextBox.Rtf;
+                }
 
                 // Resume painting
                 //Utils.SendMessage(voiceHistoryTextBox.Handle, Utils.WM_SETREDRAW, new IntPtr(1), IntPtr.Zero);
                 //voiceHistoryTextBox.Invalidate(); // Force repaint
 
-                if (webserver != null && text != null)
+                // Broadcast to web server (even if text is empty but audio exists)
+                if (webserver != null && (audioData != null || !string.IsNullOrEmpty(text)))
                 {
                     var voiceData = new
                     {
                         type = "voice",
-                        text = text.Trim(),
+                        text = text ?? "[transcription failed]",
                         channel = channel,
-                        time = time.ToString("o"), // ISO 8601 format
+                        time = time.ToString("o"),
                         completed = completed,
                         outgoing = false
                     };
@@ -1535,15 +1585,21 @@ namespace HTCommander
                     webserver.BroadcastString(json);
                 }
 
-                // Log to database
-                if (databaseEnabled && text != null)
+                // Log to database - ALWAYS log if we have audio, even without text
+                if (databaseEnabled && (audioData != null || !string.IsNullOrEmpty(text)))
                 {
-                    // Direction is incoming (false)
-                    Task.Run(() => LogVoiceMessageToDatabase(text.Trim(), channel, time, completed, false, audioData));
+                    Task.Run(() => LogVoiceMessageToDatabase(
+                        text ?? "[transcription failed]",
+                        channel,
+                        time,
+                        true,
+                        false,
+                        audioData
+                    ));
                 }
 
-                // If completed, append the text to the voice history file
-                if (completed)
+                // Save to voice history file - only if we have text
+                if (!string.IsNullOrEmpty(text))
                 {
                     string voiceHistoryFileName = Path.Combine(appDataPath, "voiceHistory.txt");
                     try
@@ -2396,7 +2452,8 @@ namespace HTCommander
             if (macToConnect != null)
             {
                 radio.Connect(macToConnect);
-                this.ConnectedRadioMac = macToConnect; // <--- STORE THE MAC
+                this.ConnectedRadioMac = macToConnect; // Make sure this line exists
+                DebugTrace($"Connecting to radio with MAC: {macToConnect}"); // ADD THIS LINE
             }
         }
 
